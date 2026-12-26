@@ -1,6 +1,12 @@
 import * as React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { formatEndpoint, isLoopbackHost, sameEndpoint } from "../protocol/endpoints.ts";
+import {
+  DEFAULT_FRONT_HOST,
+  DEFAULT_FRONT_PORT,
+  formatEndpoint,
+  isLoopbackHost,
+  sameEndpoint,
+} from "../protocol/endpoints.ts";
 import type {
   Preset,
   PortsResult,
@@ -15,6 +21,7 @@ import type { Translator } from "./i18n.ts";
 import css from "./styles.css";
 
 const STYLE_ID = "dsh-port-switchboard-styles";
+const DEFAULT_FRONT = { host: DEFAULT_FRONT_HOST, port: DEFAULT_FRONT_PORT };
 
 export const SwitchboardStyles: React.FC = React.memo(function SwitchboardStyles() {
   React.useLayoutEffect(() => {
@@ -460,7 +467,9 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
 
   const browserUrl = status?.front.url ?? "";
   const isDefaultFront = Boolean(
-    status && status.front.host === "127.0.0.1" && status.front.configuredPort === 12480,
+    status &&
+    status.front.host === DEFAULT_FRONT.host &&
+    status.front.configuredPort === DEFAULT_FRONT.port,
   );
   const draftFrontNonLoopback = !isLoopbackHost(frontHostDraft);
   const currentErrKey = status?.lastError
@@ -658,9 +667,6 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
                   {status && !isLoopbackHost(status.front.boundHost ?? status.front.host) && (
                     <span className="psb-tag psb-tag-warning">{t("nonLoopbackFrontTag")}</span>
                   )}
-                  <span className="psb-tag psb-tag-info">
-                    {isDefaultFront ? t("defaultEditable") : t("customizedTag")}
-                  </span>
                 </span>
               </div>
               <div className="psb-node-addr psb-mono">{status?.front.endpoint ?? "—"}</div>
@@ -676,9 +682,9 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
                   onClick={() => {
                     if (frontEditorOpen) {
                       closeFrontEditor(true);
-                    } else {
-                      setFrontHostDraft(status?.front.host ?? "127.0.0.1");
-                      setFrontPortDraft(String(status?.front.port ?? 12480));
+                    } else if (status) {
+                      setFrontHostDraft(status.front.host);
+                      setFrontPortDraft(String(status.front.port));
                       setFrontEditorError(null);
                       setFrontEditorOpen(true);
                     }
@@ -830,8 +836,8 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
                     type="button"
                     className="psb-btn psb-btn-ghost"
                     disabled={busy}
-                    title="127.0.0.1:12480"
-                    onClick={(e) => onApplyFront(e, { host: "127.0.0.1", port: 12480 })}
+                    title={formatEndpoint(DEFAULT_FRONT.host, DEFAULT_FRONT.port)}
+                    onClick={(e) => onApplyFront(e, DEFAULT_FRONT)}
                   >
                     {t("resetDefaultFront")}
                   </button>
@@ -1067,7 +1073,9 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
               {!status || status.sessions.length === 0 ? (
                 <div className="psb-empty">
                   <span>
-                    {t("noConnections", { endpoint: status?.front.endpoint ?? "127.0.0.1:12480" })}
+                    {status
+                      ? t("noConnections", { endpoint: status.front.endpoint })
+                      : t("statusLoading")}
                   </span>
                 </div>
               ) : (
@@ -1143,17 +1151,15 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
               <div className="psb-divider" />
               <div className="psb-pref-row">
                 <div className="psb-pref-text">
-                  <span className="psb-pref-title psb-mono">
-                    {status?.front.endpoint ?? "127.0.0.1:12480"}
-                  </span>
+                  <span className="psb-pref-title psb-mono">{status?.front.endpoint ?? "—"}</span>
                   <span className="psb-pref-desc">{t("frontEditHint")}</span>
                 </div>
                 <button
                   type="button"
                   className="psb-btn psb-btn-outline"
                   disabled={busy || isDefaultFront || !status}
-                  title="127.0.0.1:12480"
-                  onClick={(e) => onApplyFront(e, { host: "127.0.0.1", port: 12480 })}
+                  title={formatEndpoint(DEFAULT_FRONT.host, DEFAULT_FRONT.port)}
+                  onClick={(e) => onApplyFront(e, DEFAULT_FRONT)}
                 >
                   {t("resetDefaultFront")}
                 </button>

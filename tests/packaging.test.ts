@@ -206,7 +206,9 @@ test("display metadata, README detail, icon and license are present without npm 
   assert.ok(fs.existsSync(join(root, "LICENSE")));
 
   const readme = await readFile(join(root, "README.md"), "utf8");
-  assert.ok(readme.includes("127.0.0.1:12480"));
+  for (const action of ["Copy address", "复制地址", "Open in browser", "浏览器打开"]) {
+    assert.ok(readme.includes(action), `Missing instructions for ${action}`);
+  }
 
   for (const f of await readdir(join(root, "dist"))) {
     assert.ok(f.endsWith(".js"), `unexpected non-js file in dist: ${f}`);

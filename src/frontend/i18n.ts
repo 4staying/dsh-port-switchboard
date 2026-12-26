@@ -4,8 +4,7 @@ export const en = {
   name: "Port switchboard",
   panel: "Port switchboard",
   renderFailed: "Panel failed to render: {error}",
-  subtitle:
-    "Default front door 12480 (editable and remembered). Switch new connections to any local service.",
+  subtitle: "Switch services while keeping the same local address.",
   running: "Listening",
   stopped: "Stopped",
   statusLoading: "Loading…",
@@ -13,14 +12,12 @@ export const en = {
   stop: "Stop front door",
   frontDoorSwitchLabel: "Front door listener toggle",
   frontDoor: "Front door",
-  defaultEditable: "Default · editable",
-  customizedTag: "Custom · saved",
   editFrontDoor: "Edit port",
   frontHostLabel: "Bind address",
   frontPortLabel: "Port",
   saveAndStart: "Save & start",
   frontEditHint:
-    "Applies immediately and is remembered across restarts. Note: the old port stops accepting NEW connections right away — update bookmarks/scripts pointing to it; already-established connections keep working until closed.",
+    "After you save, the old address stops accepting new connections. Update any bookmarks or scripts that use it. Existing connections stay open.",
   frontSaveSuccessWithOld:
     "Front door changed to {endpoint} and saved. Old port {old} no longer accepts new connections.",
   frontSaveSuccess: "Front door updated and saved: {endpoint}",
@@ -31,12 +28,11 @@ export const en = {
   nonLoopbackFrontTag: "Exposed to network",
   nonLoopbackTargetHint:
     "The target uses a non-loopback address. The switchboard forwards traffic without adding encryption.",
-  frontDoorCaption:
-    "Point bookmarks, scripts, IDEs and tunnels here. Normally you only switch the target — the front door stays put.",
+  frontDoorCaption: "Use this address in your bookmarks, scripts and IDE settings.",
   target: "Current target",
   targetCaption: "New TCP connections go here; existing ones keep their original target.",
   targetUnreachableHint:
-    "Front door is listening, but the target has no service yet (default 3000 on a fresh install is normal — visiting the front door gives an empty reply until a target runs). Switch below.",
+    "The front door is listening but cannot reach the target. Start the service or choose a running one below.",
   copy: "Copy address",
   copyUrl: "Copy URL",
   copied: "Copied to clipboard",
@@ -115,7 +111,7 @@ export const en = {
   clearLogs: "Clear",
   noLogs: "No activity yet.",
   advanced: "Preferences & logs",
-  advancedDesc: "Restore default front door, toggle auto-start, and view activity logs.",
+  advancedDesc: "Manage the front door, set auto-start and view activity logs.",
   autoStartLabel: "Start front door with DSH",
   autoStartDesc: "When enabled, the front door opens automatically whenever this profile starts.",
   persistWarningBanner:
@@ -150,7 +146,7 @@ export const zh: Record<keyof typeof en, string> = {
   name: "端口路由",
   panel: "端口路由",
   renderFailed: "面板渲染失败：{error}",
-  subtitle: "默认前门 12480（可修改并自动记忆），把新连接随时切到任意本地服务。",
+  subtitle: "切换本地服务，访问地址保持不变。",
   running: "监听中",
   stopped: "已停止",
   statusLoading: "读取中…",
@@ -158,14 +154,11 @@ export const zh: Record<keyof typeof en, string> = {
   stop: "停止前门",
   frontDoorSwitchLabel: "前门监听开关",
   frontDoor: "前门",
-  defaultEditable: "默认 · 可修改",
-  customizedTag: "自定义 · 已记忆",
   editFrontDoor: "修改端口",
   frontHostLabel: "绑定地址",
   frontPortLabel: "端口",
   saveAndStart: "保存并启动",
-  frontEditHint:
-    "保存后立即生效并记忆（重启沿用）。注意：旧端口会立即停止接受新连接，写死旧端口的书签/脚本需改成新地址；已建立的旧连接会保持到自然关闭。",
+  frontEditHint: "保存后，旧地址将停止接受新连接，已有连接不受影响。请更新使用旧地址的书签和脚本。",
   frontSaveSuccessWithOld:
     "前门已改为 {endpoint} 并保存。旧端口 {old} 已停止接受新连接，请记得更新书签或脚本。",
   frontSaveSuccess: "前门已更新并保存：{endpoint}",
@@ -175,12 +168,11 @@ export const zh: Record<keyof typeof en, string> = {
     "绑定 0.0.0.0 或其他非回环地址会把前门（以及它背后的服务）无鉴权暴露给局域网。除非明确需要局域网访问，建议保持 127.0.0.1。",
   nonLoopbackFrontTag: "对网络开放",
   nonLoopbackTargetHint: "目标使用非回环地址，端口路由会原样转发流量，不额外加密。",
-  frontDoorCaption:
-    "书签、脚本、IDE、隧道日常认这个地址即可；平时只需切换下方目标，前门端口不用动。",
+  frontDoorCaption: "在书签、脚本和 IDE 配置中使用这个地址。",
   target: "当前目标",
   targetCaption: "新连接路由到这里；已有连接保持原目标不断线。",
   targetUnreachableHint:
-    "前门正在监听，但当前目标还没有服务运行（新装默认指向 3000 很常见，此时经前门访问会返回空响应/Empty reply，属正常现象）。在下方「本地监听端口」点「切到这里」即可切换。",
+    "前门正在监听，但无法连接当前目标。请启动目标服务，或在下方「本地监听端口」里选择已运行的服务。",
   copy: "复制地址",
   copyUrl: "复制 URL",
   copied: "已复制到剪贴板",
@@ -257,7 +249,7 @@ export const zh: Record<keyof typeof en, string> = {
   clearLogs: "清空",
   noLogs: "暂无日志。",
   advanced: "偏好与运行日志",
-  advancedDesc: "恢复默认前门、自动启动偏好与运行日志。",
+  advancedDesc: "管理前门、设置自动启动和查看运行日志。",
   autoStartLabel: "随 DSH 启动自动开启前门",
   autoStartDesc: "开启后，每次当前配置启动时都会自动监听前门端口。",
   persistWarningBanner:

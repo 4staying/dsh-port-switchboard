@@ -2,7 +2,7 @@
   "name": "dsh-port-switchboard",
   "version": "0.3.0",
   "private": true,
-  "description": "One fixed local front door (127.0.0.1:12480, editable) for DeepSeek Harness — switch backend services in a click from the sidebar.",
+  "description": "Switch between local services from the DeepSeek Harness sidebar while keeping the same address in your bookmarks and scripts.",
   "license": "MIT",
   "repository": {
     "type": "git",
