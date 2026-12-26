@@ -76,10 +76,13 @@ export function describeError(error: unknown, t: TranslateFn): string {
   const details = err.details || {}
   const str = (key: string, fallback = ''): string => typeof details[key] === 'string' ? details[key] as string : fallback
   switch (err.code) {
-    case 'EADDRINUSE':
-      return details.keptEndpoint
-        ? t('errEADDRINUSEKept', { endpoint: str('endpoint', err.message), kept: str('keptEndpoint') })
-        : t('errEADDRINUSE', { endpoint: str('endpoint', err.message) })
+    case 'EADDRINUSE': {
+      const ep = str('endpoint', '')
+      if (details.keptEndpoint) return t('errEADDRINUSEKept', { endpoint: ep, kept: str('keptEndpoint') })
+      if (ep) return t('errEADDRINUSE', { endpoint: ep })
+      // Bind conflict recorded during automatic startup self-recovery (endpoint string embedded in message).
+      return t('errStartupRetry')
+    }
     case 'EACCES':
       return t('errEACCES', { endpoint: str('endpoint', err.message) })
     case 'EADDRNOTAVAIL':

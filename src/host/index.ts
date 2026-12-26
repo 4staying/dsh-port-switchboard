@@ -17,13 +17,16 @@ export { RPC_CHANNEL } from '../shared/protocol.js'
 export interface HostContextLike {
   effect(callback: () => unknown, label?: string): unknown
   provide(name: string, value: unknown): () => void
+  get(name: string): unknown
   inject(services: string[], callback: (scope: Record<string, any>) => void): unknown
   logger?: { warn?: (...args: unknown[]) => void; info?: (...args: unknown[]) => void; error?: (...args: unknown[]) => void }
 }
 
 export async function apply(ctx: HostContextLike, config: SwitchboardRowConfig = {}): Promise<void> {
   const rowConfig = config && typeof config === 'object' ? config : {}
-  const service = new SwitchboardService({ config: rowConfig })
+  const profileCtx = ctx.get('profileContext') as { name?: unknown } | undefined
+  const profileName = typeof profileCtx?.name === 'string' && profileCtx.name ? profileCtx.name : undefined
+  const service = new SwitchboardService({ config: rowConfig, ...(profileName ? { profileName } : {}) })
 
   // Register cleanup before init so a partially initialized listener still closes on unload.
   ctx.effect(() => async () => {

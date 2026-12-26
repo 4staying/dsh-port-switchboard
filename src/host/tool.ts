@@ -4,7 +4,7 @@ import type { StatusSnapshot } from '../shared/protocol.js'
 import { TOOL_NAME } from '../shared/protocol.js'
 import type { SwitchboardService } from './service.js'
 
-const ACTIONS = ['status', 'switch', 'ports', 'start', 'stop'] as const
+const ACTIONS = ['status', 'switch', 'set_front', 'ports', 'start', 'stop'] as const
 
 interface TextBlock {
   type: 'text'
@@ -21,7 +21,10 @@ export interface ToolDefinitionLike {
     render: (args: unknown, value: Record<string, unknown>) => TextBlock[]
   }
   isConcurrencySafe: (args: { action?: string }) => boolean
-  execute: (args: { action?: string; target?: string; query?: string }, exec?: { signal?: AbortSignal }) => Promise<Record<string, unknown>>
+  execute: (
+    args: { action?: string; target?: string; query?: string; host?: string; port?: number },
+    exec?: { signal?: AbortSignal },
+  ) => Promise<Record<string, unknown>>
 }
 
 function compactStatus(status: StatusSnapshot): Record<string, unknown> {
@@ -52,7 +55,9 @@ export function buildSwitchboardTool(service: SwitchboardService): ToolDefinitio
       'Inspect or control this Host\'s fixed local TCP front door from dsh-port-switchboard (default 127.0.0.1:12480). '
       + 'Bookmarks, scripts, IDE, and tunnels point at the front-door address and never need to change when the target moves. '
       + 'Use action \'switch\' to route new connections to another local port (for example \'3000\' in the morning, \'5173\' later); '
-      + 'existing TCP connections keep their original target. Use \'ports\' to discover listening TCP ports on this machine, '
+      + 'existing TCP connections keep their original target. Use \'set_front\' with \'port\' (and optional \'host\') to move the '
+      + 'front-door listener itself to a new address and persist it (default is 127.0.0.1:12480); if the new port is busy, the '
+      + 'previous front door stays active. Use \'ports\' to discover listening TCP ports on this machine, '
       + 'and \'start\'/\'stop\' to control the front-door listener.',
     parameters: {
       type: 'object',
@@ -60,11 +65,19 @@ export function buildSwitchboardTool(service: SwitchboardService): ToolDefinitio
         action: {
           type: 'string',
           enum: [...ACTIONS],
-          description: 'status: current front door, target, health and stats. switch: move target for new connections. ports: list local TCP listeners. start/stop: control front-door listener.',
+          description: 'status: current front door, target, health and stats. switch: move target for new connections. set_front: move the front-door address itself. ports: list local TCP listeners. start/stop: control front-door listener.',
         },
         target: {
           type: 'string',
           description: 'Required for action \'switch\': a port like \'5173\' or an address like \'127.0.0.1:5173\', \'localhost:3000\', \'[::1]:8888\'.',
+        },
+        host: {
+          type: 'string',
+          description: 'Optional bind address for action \'set_front\' (defaults to the current front-door host, typically \'127.0.0.1\').',
+        },
+        port: {
+          type: 'integer',
+          description: 'Required for action \'set_front\': the new front-door TCP port (1-65535).',
         },
         query: {
           type: 'string',
@@ -91,6 +104,13 @@ export function buildSwitchboardTool(service: SwitchboardService): ToolDefinitio
           }
           const status = await service.switchTarget(String(args.target))
           return { ok: true, ...compactStatus(status), switched: true }
+        }
+        if (action === 'set_front') {
+          if (typeof args.port !== 'number') {
+            return { ok: false, code: 'INVALID_PORT', message: 'action "set_front" requires a numeric port (1-65535).' }
+          }
+          const status = await service.setFront({ port: args.port, ...(args.host ? { host: args.host } : {}) })
+          return { ok: true, ...compactStatus(status), frontMoved: true }
         }
         if (action === 'ports') {
           const result = await service.listPorts({ force: true })

@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { StateStore, type StateDefaults } from '../src/host/store.ts'
-import { SwitchboardService } from '../src/host/service.ts'
+import { defaultStatePath, SwitchboardService } from '../src/host/service.ts'
 import { createRpcHandler } from '../src/host/rpc.ts'
 import { buildSwitchboardTool } from '../src/host/tool.ts'
 
@@ -155,4 +155,94 @@ test('Tool parameters and output schemas stay inside the enforced JSON Schema su
   check(tool.output.schema)
   assert.equal(tool.parameters.type, 'object')
   assert.ok(Array.isArray(tool.parameters.required))
+})
+
+test('defaultStatePath honors explicit profileName from profileContext', () => {
+  const p = defaultStatePath({}, 'web')
+  assert.equal(path.basename(p), 'web.json')
+})
+
+test('moving front door to a new port (e.g. 12920-like) persists and survives restart; set_front tool matches UI RPC', async (t) => {
+  const upstream = await listenTag('U')
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'psb-front-'))
+  const file = path.join(dir, 'web.json')
+  // Find a free port for the new custom front door.
+  const probe = net.createServer()
+  const customPort = await new Promise<number>((resolve) => probe.listen({ host: '127.0.0.1', port: 0 }, () => {
+    const addr = probe.address()
+    resolve(typeof addr === 'object' && addr ? addr.port : 0)
+  }))
+  await new Promise<void>((r) => probe.close(() => r()))
+
+  const service = new SwitchboardService({ config: { port: 0, targetPort: upstream.port }, statePath: file, profileName: 'web' })
+  t.after(async () => {
+    await service.dispose()
+    await upstream.close()
+    await fs.rm(dir, { recursive: true, force: true })
+  })
+  await service.init()
+  assert.equal(service.getStatus({ probe: false }).running, true)
+
+  // Change front door through the tool action set_front.
+  const tool = buildSwitchboardTool(service)
+  const res = await tool.execute({ action: 'set_front', port: customPort })
+  assert.equal(res.ok, true)
+  assert.equal(res.frontDoor, `127.0.0.1:${customPort}`)
+  assert.equal(service.getStatus({ probe: false }).front.configuredPort, customPort)
+
+  // Persisted file records the new front door port.
+  const saved = JSON.parse(await fs.readFile(file, 'utf8'))
+  assert.equal(saved.front.port, customPort)
+
+  // A fresh service without explicit config.port must pick up the persisted custom front door port.
+  await service.stop()
+  const service2 = new SwitchboardService({ config: { targetPort: upstream.port }, statePath: file })
+  await service2.init()
+  try {
+    assert.equal(service2.getStatus({ probe: false }).front.port, customPort)
+    assert.equal(service2.getStatus({ probe: false }).running, true)
+    assert.equal(await request(customPort, 'via-custom-front'), `U:via-custom-front`)
+  } finally {
+    await service2.dispose()
+  }
+})
+
+test('auto-start recovers in the background when the port is momentarily busy (EADDRINUSE)', async (t) => {
+  const upstream = await listenTag('U')
+  const blocker = net.createServer()
+  const busyPort = await new Promise<number>((resolve) => blocker.listen({ host: '127.0.0.1', port: 0 }, () => {
+    const addr = blocker.address()
+    resolve(typeof addr === 'object' && addr ? addr.port : 0)
+  }))
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'psb-retry-'))
+  const service = new SwitchboardService({
+    config: { port: busyPort, targetPort: upstream.port, autoStart: true },
+    statePath: path.join(dir, 's.json'),
+  })
+  t.after(async () => {
+    await service.dispose()
+    await new Promise<void>((r) => { blocker.close(() => r()); })
+    await upstream.close()
+    await fs.rm(dir, { recursive: true, force: true })
+  })
+
+  await service.init()
+  const initial = service.getStatus({ probe: false })
+  assert.equal(initial.running, false)
+  assert.equal(initial.lastError?.code, 'EADDRINUSE')
+
+  // Old listener releases the port shortly after.
+  setTimeout(() => blocker.close(), 250)
+
+  // Within a few seconds background retry should bind the port and clear lastError.
+  const start = Date.now()
+  while (Date.now() - start < 8000) {
+    if (service.getStatus({ probe: false }).running && service.getStatus({ probe: false }).lastError === null) break
+    await new Promise((r) => setTimeout(r, 200))
+  }
+  const recovered = service.getStatus({ probe: false })
+  assert.equal(recovered.running, true)
+  assert.equal(recovered.lastError, null)
+  assert.equal(recovered.front.port, busyPort)
+  assert.equal(await request(busyPort, 'recovered'), 'U:recovered')
 })

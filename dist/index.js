@@ -968,12 +968,12 @@ var StateStore = class {
 
 // src/host/service.ts
 var MAX_LOGS = 200;
-function defaultStatePath(config = {}) {
+function defaultStatePath(config = {}, profileName) {
   if (typeof config.statePath === "string" && config.statePath.trim()) {
     return path2.resolve(config.statePath.trim());
   }
   const dshHome = process.env.DSH_HOME || path2.join(os.homedir(), ".dsh");
-  const rawProfile = process.env.DSH_PROFILE || "default";
+  const rawProfile = profileName || process.env.DSH_PROFILE || "default";
   const profile = rawProfile.replace(/[^A-Za-z0-9._-]/g, "_");
   return path2.join(dshHome, "port-switchboard", `${profile}.json`);
 }
@@ -1022,11 +1022,13 @@ var SwitchboardService = class {
   listenersCache = { listeners: [], source: "", scannedAt: 0, error: null, scanning: null };
   health = { state: "unknown", checkedAt: 0, targetKey: "", checking: false };
   closed = false;
-  constructor({ config = {}, statePath } = {}) {
+  startRetryTimer = null;
+  startRetriesLeft = 0;
+  constructor({ config = {}, statePath, profileName } = {}) {
     this.config = config || {};
     const defaults = readRowDefaults(this.config);
     this.rowDefaults = defaults;
-    this.store = new StateStore(statePath || defaultStatePath(this.config));
+    this.store = new StateStore(statePath || defaultStatePath(this.config, profileName));
     this.persisted = {
       autoStart: defaults.autoStart,
       presets: [],
@@ -1061,13 +1063,7 @@ var SwitchboardService = class {
     this.proxy.targetPort = s.target?.port ?? this.rowDefaults.target.port;
     assertNoSelfLoop(this.proxy.requestedPort, this.proxy.targetPort);
     if (s.autoStart) {
-      try {
-        await this.proxy.start();
-      } catch (err) {
-        const e = normalizeError(err);
-        this.lastError = { code: e.code, message: e.message, details: e.details };
-        this.addLog("error", `Front door failed to start: ${e.message}`);
-      }
+      await this.startWithRetry(true);
     } else {
       this.addLog("info", "Auto-start is off; front door is currently stopped.");
     }
@@ -1174,6 +1170,15 @@ var SwitchboardService = class {
     return this.getStatus({ probe: false });
   }
   async start() {
+    return this.startWithRetry(true);
+  }
+  /**
+   * Start the front door; when another (previous) instance is still releasing the port during
+   * profile recomposition / HMR (EADDRINUSE), retry in the background for a bounded window instead
+   * of staying permanently stopped after the old listener closes.
+   */
+  async startWithRetry(allowAutoRetry) {
+    this.clearStartRetry();
     try {
       await this.proxy.start();
       this.lastError = null;
@@ -1181,10 +1186,47 @@ var SwitchboardService = class {
       const e = normalizeError(err);
       this.lastError = { code: e.code, message: e.message, details: e.details };
       this.addLog("error", `Front door start failed: ${e.message}`);
+      if (allowAutoRetry && e.code === "EADDRINUSE") {
+        this.scheduleStartRetry();
+      }
     }
     return this.getStatus({ probe: false });
   }
+  scheduleStartRetry() {
+    if (this.closed) return;
+    if (this.startRetriesLeft <= 0) this.startRetriesLeft = 20;
+    if (this.startRetryTimer) return;
+    this.startRetryTimer = setTimeout(() => {
+      this.startRetryTimer = null;
+      if (this.closed || this.proxy.running) return;
+      this.startRetriesLeft -= 1;
+      this.proxy.start().then(() => {
+        if (this.closed) return;
+        this.lastError = null;
+        this.startRetriesLeft = 0;
+        this.addLog("info", `Front door recovered automatically on ${this.proxy.snapshot().listenEndpoint}.`);
+      }).catch((err) => {
+        if (this.closed) return;
+        const e = normalizeError(err);
+        this.lastError = { code: e.code, message: e.message, details: e.details };
+        if (e.code === "EADDRINUSE" && this.startRetriesLeft > 0) {
+          this.scheduleStartRetry();
+        } else if (this.startRetriesLeft <= 0) {
+          this.addLog("warn", `Front door auto-retry stopped after repeated bind failures on ${this.proxy.requestedPort}.`);
+        }
+      });
+    }, 600);
+    this.startRetryTimer.unref?.();
+  }
+  clearStartRetry() {
+    if (this.startRetryTimer) {
+      clearTimeout(this.startRetryTimer);
+      this.startRetryTimer = null;
+    }
+    this.startRetriesLeft = 0;
+  }
   async stop() {
+    this.clearStartRetry();
     await this.proxy.stop();
     this.lastError = null;
     return this.getStatus({ probe: false });
@@ -1201,6 +1243,7 @@ var SwitchboardService = class {
   }
   async setAutoStart(enabled) {
     this.persisted.autoStart = Boolean(enabled);
+    if (!enabled) this.clearStartRetry();
     await this.persistSnapshot();
     return this.getStatus({ probe: false });
   }
@@ -1282,6 +1325,7 @@ var SwitchboardService = class {
   /** Close all sockets and stop background activity. */
   async dispose() {
     this.closed = true;
+    this.clearStartRetry();
     await this.proxy.dispose();
   }
 };
@@ -1350,7 +1394,7 @@ function createRpcHandler(service) {
 }
 
 // src/host/tool.ts
-var ACTIONS = ["status", "switch", "ports", "start", "stop"];
+var ACTIONS = ["status", "switch", "set_front", "ports", "start", "stop"];
 function compactStatus(status) {
   return {
     running: status.running,
@@ -1373,18 +1417,26 @@ function buildSwitchboardTool(service) {
   return {
     name: TOOL_NAME,
     host: "independent",
-    description: "Inspect or control this Host's fixed local TCP front door from dsh-port-switchboard (default 127.0.0.1:12480). Bookmarks, scripts, IDE, and tunnels point at the front-door address and never need to change when the target moves. Use action 'switch' to route new connections to another local port (for example '3000' in the morning, '5173' later); existing TCP connections keep their original target. Use 'ports' to discover listening TCP ports on this machine, and 'start'/'stop' to control the front-door listener.",
+    description: "Inspect or control this Host's fixed local TCP front door from dsh-port-switchboard (default 127.0.0.1:12480). Bookmarks, scripts, IDE, and tunnels point at the front-door address and never need to change when the target moves. Use action 'switch' to route new connections to another local port (for example '3000' in the morning, '5173' later); existing TCP connections keep their original target. Use 'set_front' with 'port' (and optional 'host') to move the front-door listener itself to a new address and persist it (default is 127.0.0.1:12480); if the new port is busy, the previous front door stays active. Use 'ports' to discover listening TCP ports on this machine, and 'start'/'stop' to control the front-door listener.",
     parameters: {
       type: "object",
       properties: {
         action: {
           type: "string",
           enum: [...ACTIONS],
-          description: "status: current front door, target, health and stats. switch: move target for new connections. ports: list local TCP listeners. start/stop: control front-door listener."
+          description: "status: current front door, target, health and stats. switch: move target for new connections. set_front: move the front-door address itself. ports: list local TCP listeners. start/stop: control front-door listener."
         },
         target: {
           type: "string",
           description: "Required for action 'switch': a port like '5173' or an address like '127.0.0.1:5173', 'localhost:3000', '[::1]:8888'."
+        },
+        host: {
+          type: "string",
+          description: "Optional bind address for action 'set_front' (defaults to the current front-door host, typically '127.0.0.1')."
+        },
+        port: {
+          type: "integer",
+          description: "Required for action 'set_front': the new front-door TCP port (1-65535)."
         },
         query: {
           type: "string",
@@ -1411,6 +1463,13 @@ function buildSwitchboardTool(service) {
           }
           const status = await service.switchTarget(String(args.target));
           return { ok: true, ...compactStatus(status), switched: true };
+        }
+        if (action === "set_front") {
+          if (typeof args.port !== "number") {
+            return { ok: false, code: "INVALID_PORT", message: 'action "set_front" requires a numeric port (1-65535).' };
+          }
+          const status = await service.setFront({ port: args.port, ...args.host ? { host: args.host } : {} });
+          return { ok: true, ...compactStatus(status), frontMoved: true };
         }
         if (action === "ports") {
           const result = await service.listPorts({ force: true });
@@ -1455,7 +1514,9 @@ function buildSwitchboardTool(service) {
 // src/host/index.ts
 async function apply(ctx, config = {}) {
   const rowConfig = config && typeof config === "object" ? config : {};
-  const service = new SwitchboardService({ config: rowConfig });
+  const profileCtx = ctx.get("profileContext");
+  const profileName = typeof profileCtx?.name === "string" && profileCtx.name ? profileCtx.name : void 0;
+  const service = new SwitchboardService({ config: rowConfig, ...profileName ? { profileName } : {} });
   ctx.effect(() => async () => {
     await service.dispose();
   }, "dsh-port-switchboard: tcp proxy lifecycle");

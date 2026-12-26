@@ -70,3 +70,9 @@ export function IconX({ size = 12 }: SvgProps): ReactNode {
     h('path', { key: 'b', d: 'm6 6 12 12' }),
   )
 }
+
+export function IconEdit({ size = 13 }: SvgProps): ReactNode {
+  return svg(size, 1.8, undefined,
+    h('path', { key: 'p', d: 'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z' }),
+  )
+}

@@ -79,14 +79,19 @@ function createApi(connection) {
 var en = {
   panel: "Port switchboard",
   title: "Port switchboard",
-  subtitle: "Pin one local front-door port and route new connections to any service, anytime.",
+  subtitle: "Default front door 127.0.0.1:12480 (editable anytime and remembered). Route new connections anywhere.",
   running: "Listening",
   stopped: "Stopped",
   start: "Start front door",
   stop: "Stop front door",
   frontDoor: "Front door",
-  fixed: "Fixed",
-  frontDoorCaption: "Bookmarks, scripts, IDE and tunnels only need this address.",
+  defaultEditable: "Default 12480 \xB7 editable",
+  editFrontDoor: "Edit port",
+  frontEditHint: "Applies immediately and persists across restarts. If the new port is busy, the current front door stays unchanged.",
+  frontSaveSuccess: "Front door updated and saved: {endpoint} (kept after restart)",
+  resetDefaultFront: "Reset to default 127.0.0.1:12480",
+  resetDefaultSuccess: "Restored default front door {endpoint}",
+  frontDoorCaption: "Point bookmarks, scripts, IDEs and tunnels here. Change the port anytime; it is saved automatically.",
   target: "Current target",
   targetCaption: "New TCP connections go here; existing ones keep their original target.",
   copy: "Copy",
@@ -148,17 +153,13 @@ var en = {
   connectionsDesc: "Each session stays on its original target until closed. Pinned targets are shown per row.",
   noConnections: "No active connections. Point a client at {endpoint} to get started.",
   pinnedTag: "Previous",
-  durationLabel: "Duration",
   activity: "Activity",
   clearLogs: "Clear",
   noLogs: "No activity yet.",
-  advanced: "Front door & preferences",
-  advancedDesc: "Move the front-door port, toggle auto-start, and view recent activity.",
+  advanced: "Preferences & logs",
+  advancedDesc: "Restore default front door, toggle auto-start, and view recent activity.",
   frontHostLabel: "Bind address",
   frontPortLabel: "Port",
-  applyFront: "Apply front door",
-  frontApplySuccess: "Front door now on {endpoint}",
-  frontSecurityHint: "If binding fails (e.g. port busy), the previous front door stays active. Binding 0.0.0.0 exposes this service to the local network \u2014 prefer 127.0.0.1.",
   autoStartLabel: "Start front door with DSH",
   autoStartDesc: "When enabled, the front door opens automatically whenever this profile starts.",
   l4Note: "Transparent TCP forwarding: HTTP, WebSocket, Jupyter and Vite HMR pass straight through. Headers (Host/Location) and TLS are untouched \u2014 services that build absolute URLs with their internal port may bypass the front door.",
@@ -172,6 +173,7 @@ var en = {
   retry: "Retry",
   dismiss: "Dismiss",
   errEADDRINUSE: "Address {endpoint} is already in use.",
+  errStartupRetry: "Front door port is momentarily busy (likely still releasing); retrying bind in the background\u2026",
   errEADDRINUSEKept: "{endpoint} is already in use \u2014 kept front door {kept} unchanged.",
   errEACCES: "Permission denied binding {endpoint}.",
   errEADDRNOTAVAIL: "{endpoint} is not an address on this machine.",
@@ -182,20 +184,24 @@ var en = {
   errTOO_MANY_PRESETS: "Too many presets (max 32). Delete one first.",
   errForbidden: "Owner session required to control the switchboard.",
   errTransport: "Cannot reach the Switchboard host service: {detail}",
-  errGeneric: "Operation failed.",
-  switchSameTarget: "Already routing new connections to {target}"
+  errGeneric: "Operation failed."
 };
 var zh = {
   panel: "\u7AEF\u53E3\u8DEF\u7531",
   title: "\u7AEF\u53E3\u8DEF\u7531",
-  subtitle: "\u56FA\u5B9A\u4E00\u4E2A\u672C\u5730\u201C\u524D\u95E8\u201D\u7AEF\u53E3\uFF0C\u968F\u65F6\u628A\u65B0\u8FDE\u63A5\u5207\u5230\u4EFB\u610F\u672C\u5730\u670D\u52A1\uFF0C\u4E66\u7B7E\u548C\u811A\u672C\u6C38\u8FDC\u4E0D\u7528\u6539\u3002",
+  subtitle: "\u9ED8\u8BA4\u5165\u53E3 127.0.0.1:12480\uFF08\u53EF\u968F\u65F6\u4FEE\u6539\u5E76\u81EA\u52A8\u8BB0\u5FC6\uFF09\uFF0C\u628A\u65B0\u8FDE\u63A5\u5207\u5230\u4EFB\u610F\u672C\u5730\u670D\u52A1\u3002",
   running: "\u76D1\u542C\u4E2D",
   stopped: "\u5DF2\u505C\u6B62",
   start: "\u542F\u52A8\u524D\u95E8",
   stop: "\u505C\u6B62\u524D\u95E8",
   frontDoor: "\u56FA\u5B9A\u524D\u95E8",
-  fixed: "\u56FA\u5B9A\u4E0D\u53D8",
-  frontDoorCaption: "\u6D4F\u89C8\u5668\u4E66\u7B7E\u3001\u811A\u672C\u3001IDE\u3001\u96A7\u9053\u53EA\u9700\u5199\u6B7B\u8FD9\u4E00\u4E2A\u5730\u5740\u3002",
+  defaultEditable: "\u9ED8\u8BA4 12480 \xB7 \u53EF\u4FEE\u6539",
+  editFrontDoor: "\u4FEE\u6539\u7AEF\u53E3",
+  frontEditHint: "\u4FEE\u6539\u540E\u7ACB\u5373\u751F\u6548\u5E76\u81EA\u52A8\u4FDD\u5B58\uFF0C\u91CD\u542F\u540E\u7EE7\u7EED\u4F7F\u7528\u65B0\u7AEF\u53E3\uFF1B\u82E5\u65B0\u7AEF\u53E3\u88AB\u5360\u7528\uFF0C\u539F\u524D\u95E8\u4FDD\u6301\u4E0D\u53D8\u3002",
+  frontSaveSuccess: "\u524D\u95E8\u5DF2\u66F4\u65B0\u5E76\u4FDD\u5B58\uFF1A{endpoint}\uFF08\u91CD\u542F\u540E\u6CBF\u7528\uFF09",
+  resetDefaultFront: "\u6062\u590D\u9ED8\u8BA4 127.0.0.1:12480",
+  resetDefaultSuccess: "\u5DF2\u6062\u590D\u9ED8\u8BA4\u524D\u95E8 {endpoint}",
+  frontDoorCaption: "\u4E66\u7B7E\u3001\u811A\u672C\u3001IDE\u3001\u96A7\u9053\u53EA\u9700\u8BA4\u8FD9\u4E2A\u5730\u5740\uFF1B\u7AEF\u53E3\u53F7\u968F\u65F6\u53EF\u6539\uFF0C\u81EA\u52A8\u4FDD\u5B58\u3002",
   target: "\u5F53\u524D\u76EE\u6807",
   targetCaption: "\u65B0\u8FDE\u63A5\u8DEF\u7531\u5230\u8FD9\u91CC\uFF1B\u5DF2\u6709\u8FDE\u63A5\u4FDD\u6301\u539F\u76EE\u6807\u4E0D\u65AD\u7EBF\u3002",
   copy: "\u590D\u5236\u5730\u5740",
@@ -257,17 +263,13 @@ var zh = {
   connectionsDesc: "\u6BCF\u6761\u8FDE\u63A5\u4FDD\u6301\u5EFA\u7ACB\u65F6\u7684\u76EE\u6807\u76F4\u5230\u5173\u95ED\uFF1B\u6807\u6709\u201C\u539F\u76EE\u6807\u201D\u7684\u884C\u4ECD\u5728\u65E7\u76EE\u6807\u4E0A\u5DE5\u4F5C\u3002",
   noConnections: "\u6682\u65E0\u6D3B\u8DC3\u8FDE\u63A5\u3002\u8BA9\u5BA2\u6237\u7AEF\u8BBF\u95EE {endpoint} \u5373\u53EF\u5F00\u59CB\u4F7F\u7528\u3002",
   pinnedTag: "\u539F\u76EE\u6807",
-  durationLabel: "\u65F6\u957F",
   activity: "\u8FD0\u884C\u65E5\u5FD7",
   clearLogs: "\u6E05\u7A7A",
   noLogs: "\u6682\u65E0\u65E5\u5FD7\u3002",
-  advanced: "\u524D\u95E8\u4E0E\u504F\u597D\u8BBE\u7F6E",
-  advancedDesc: "\u8C03\u6574\u524D\u95E8\u7ED1\u5B9A\u7AEF\u53E3\u3001\u5F00\u673A\u81EA\u542F\u504F\u597D\uFF0C\u5E76\u67E5\u770B\u8FD0\u884C\u65E5\u5FD7\u3002",
+  advanced: "\u504F\u597D\u4E0E\u8FD0\u884C\u65E5\u5FD7",
+  advancedDesc: "\u6062\u590D\u9ED8\u8BA4\u524D\u95E8\u3001\u81EA\u52A8\u542F\u52A8\u504F\u597D\u4E0E\u8FD0\u884C\u65E5\u5FD7\u3002",
   frontHostLabel: "\u7ED1\u5B9A\u5730\u5740",
   frontPortLabel: "\u7AEF\u53E3",
-  applyFront: "\u5E94\u7528\u524D\u95E8\u8BBE\u7F6E",
-  frontApplySuccess: "\u524D\u95E8\u5DF2\u5207\u6362\u5230 {endpoint}",
-  frontSecurityHint: "\u5982\u679C\u7ED1\u5B9A\u5931\u8D25\uFF08\u4F8B\u5982\u7AEF\u53E3\u88AB\u5360\u7528\uFF09\uFF0C\u539F\u524D\u95E8\u4F1A\u7EE7\u7EED\u4FDD\u6301\u4E0D\u53D8\u3002\u7ED1\u5B9A 0.0.0.0 \u4F1A\u5411\u5C40\u57DF\u7F51\u66B4\u9732\u670D\u52A1\uFF0C\u65E5\u5E38\u5EFA\u8BAE\u4FDD\u6301 127.0.0.1\u3002",
   autoStartLabel: "\u968F DSH \u542F\u52A8\u81EA\u52A8\u5F00\u542F\u524D\u95E8",
   autoStartDesc: "\u5F00\u542F\u540E\uFF0C\u6BCF\u6B21\u5F53\u524D\u914D\u7F6E\u542F\u52A8\u65F6\u90FD\u4F1A\u81EA\u52A8\u76D1\u542C\u524D\u95E8\u7AEF\u53E3\u3002",
   l4Note: "\u900F\u660E\u56DB\u5C42\u8F6C\u53D1\uFF1AHTTP\u3001WebSocket\uFF08Vite \u70ED\u66F4\u65B0\u3001Jupyter kernel\uFF09\u539F\u6837\u7A7F\u900F\uFF0C\u4E0D\u6539\u5199 Host/Location \u5934\u4E5F\u4E0D\u7EC8\u7ED3 TLS\u3002\u82E5\u5E94\u7528\u8FD4\u56DE\u4E86\u5E26\u5185\u90E8\u7AEF\u53E3\u7EDD\u5BF9\u5730\u5740\u7684\u8DF3\u8F6C\u94FE\u63A5\uFF0C\u6D4F\u89C8\u5668\u53EF\u80FD\u4F1A\u7ED5\u8FC7\u524D\u95E8\uFF08\u4F7F\u7528\u76F8\u5BF9\u8DEF\u5F84\u7684\u5E94\u7528\u5B8C\u5168\u4E0D\u53D7\u5F71\u54CD\uFF09\u3002",
@@ -281,6 +283,7 @@ var zh = {
   retry: "\u91CD\u8BD5",
   dismiss: "\u5173\u95ED",
   errEADDRINUSE: "\u5730\u5740 {endpoint} \u5DF2\u88AB\u5360\u7528\u3002",
+  errStartupRetry: "\u524D\u95E8\u7AEF\u53E3\u6682\u65F6\u88AB\u5360\u7528\uFF08\u53EF\u80FD\u6B63\u5728\u91CA\u653E\uFF09\uFF0C\u540E\u53F0\u6B63\u5728\u81EA\u52A8\u91CD\u8BD5\u7ED1\u5B9A\u2026",
   errEADDRINUSEKept: "{endpoint} \u5DF2\u88AB\u5360\u7528\uFF0C\u5DF2\u4FDD\u6301\u539F\u524D\u95E8 {kept} \u4E0D\u53D8\u3002",
   errEACCES: "\u6CA1\u6709\u6743\u9650\u7ED1\u5B9A {endpoint}\uFF081024 \u4EE5\u4E0B\u7AEF\u53E3\u901A\u5E38\u9700\u8981\u7BA1\u7406\u5458\u6743\u9650\uFF09\u3002",
   errEADDRNOTAVAIL: "\u672C\u673A\u4E0D\u5B58\u5728\u5730\u5740 {endpoint}\u3002",
@@ -291,8 +294,7 @@ var zh = {
   errTOO_MANY_PRESETS: "\u9884\u8BBE\u6570\u91CF\u5DF2\u8FBE\u4E0A\u9650\uFF0832 \u4E2A\uFF09\uFF0C\u8BF7\u5148\u5220\u9664\u4E0D\u9700\u8981\u7684\u9884\u8BBE\u3002",
   errForbidden: "\u9700\u8981\u6240\u6709\u8005\u6743\u9650\u624D\u80FD\u63A7\u5236\u7AEF\u53E3\u8DEF\u7531\u3002",
   errTransport: "\u6682\u65F6\u65E0\u6CD5\u8FDE\u63A5\u7AEF\u53E3\u8DEF\u7531\u540E\u7AEF\u670D\u52A1\uFF1A{detail}",
-  errGeneric: "\u64CD\u4F5C\u5931\u8D25\u3002",
-  switchSameTarget: "\u5F53\u524D\u5DF2\u7ECF\u5728\u8DEF\u7531\u5230 {target}"
+  errGeneric: "\u64CD\u4F5C\u5931\u8D25\u3002"
 };
 
 // src/client/icons.tsx
@@ -365,6 +367,14 @@ function IconX({ size = 12 }) {
     void 0,
     (0, import_react.createElement)("path", { key: "a", d: "M18 6 6 18" }),
     (0, import_react.createElement)("path", { key: "b", d: "m6 6 12 12" })
+  );
+}
+function IconEdit({ size = 13 }) {
+  return svg(
+    size,
+    1.8,
+    void 0,
+    (0, import_react.createElement)("path", { key: "p", d: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" })
   );
 }
 
@@ -466,8 +476,12 @@ function describeError(error, t) {
   const details = err.details || {};
   const str = (key, fallback = "") => typeof details[key] === "string" ? details[key] : fallback;
   switch (err.code) {
-    case "EADDRINUSE":
-      return details.keptEndpoint ? t("errEADDRINUSEKept", { endpoint: str("endpoint", err.message), kept: str("keptEndpoint") }) : t("errEADDRINUSE", { endpoint: str("endpoint", err.message) });
+    case "EADDRINUSE": {
+      const ep = str("endpoint", "");
+      if (details.keptEndpoint) return t("errEADDRINUSEKept", { endpoint: ep, kept: str("keptEndpoint") });
+      if (ep) return t("errEADDRINUSE", { endpoint: ep });
+      return t("errStartupRetry");
+    }
     case "EACCES":
       return t("errEACCES", { endpoint: str("endpoint", err.message) });
     case "EADDRNOTAVAIL":
@@ -524,6 +538,7 @@ function SwitchboardPage(props) {
   const [toast, setToast] = (0, import_react2.useState)(null);
   const [helpOpen, setHelpOpen] = (0, import_react2.useState)(false);
   const [advancedOpen, setAdvancedOpen] = (0, import_react2.useState)(false);
+  const [frontEditorOpen, setFrontEditorOpen] = (0, import_react2.useState)(false);
   const [presetFormOpen, setPresetFormOpen] = (0, import_react2.useState)(false);
   const [presetName, setPresetName] = (0, import_react2.useState)("");
   const [frontHostDraft, setFrontHostDraft] = (0, import_react2.useState)("");
@@ -531,6 +546,7 @@ function SwitchboardPage(props) {
   const [frontTouched, setFrontTouched] = (0, import_react2.useState)(false);
   const targetInputRef = (0, import_react2.useRef)(null);
   const filterInputRef = (0, import_react2.useRef)(null);
+  const frontPortRef = (0, import_react2.useRef)(null);
   const mountedRef = (0, import_react2.useRef)(true);
   (0, import_react2.useEffect)(() => {
     mountedRef.current = true;
@@ -539,10 +555,21 @@ function SwitchboardPage(props) {
     };
   }, []);
   (0, import_react2.useEffect)(() => {
-    if (!status || frontTouched) return;
+    if (!status || frontTouched || frontEditorOpen) return;
     setFrontHostDraft(status.front.host);
     setFrontPortDraft(String(status.front.configuredPort));
-  }, [status, frontTouched]);
+  }, [status, frontTouched, frontEditorOpen]);
+  (0, import_react2.useEffect)(() => {
+    if (frontEditorOpen) {
+      setFrontTouched(false);
+      const timer = setTimeout(() => {
+        frontPortRef.current?.focus();
+        frontPortRef.current?.select();
+      }, 0);
+      return () => clearTimeout(timer);
+    }
+    return void 0;
+  }, [frontEditorOpen]);
   (0, import_react2.useEffect)(() => {
     if (!toast || toast.kind === "error") return;
     const timer = setTimeout(() => {
@@ -668,6 +695,12 @@ function SwitchboardPage(props) {
           setHelpOpen(false);
           return;
         }
+        if (frontEditorOpen) {
+          setFrontEditorOpen(false);
+          setFrontTouched(false);
+          if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+          return;
+        }
         if (presetFormOpen) {
           setPresetFormOpen(false);
           return;
@@ -706,7 +739,7 @@ function SwitchboardPage(props) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [helpOpen, isActive, loadPorts, presetFormOpen]);
+  }, [frontEditorOpen, helpOpen, isActive, loadPorts, presetFormOpen]);
   const filteredListeners = (0, import_react2.useMemo)(() => {
     const list = ports?.items ?? [];
     const q = filter.trim().toLowerCase();
@@ -721,14 +754,20 @@ function SwitchboardPage(props) {
     const ok = await writeClipboard(text);
     setToast(ok ? { kind: "success", text: t("copied") } : { kind: "error", text: t("copyFailed") });
   };
-  const onApplyFront = (e) => {
+  const onApplyFront = (e, override, onDone) => {
     e.preventDefault();
-    const portNum = Number(frontPortDraft.trim());
+    const host = override ? override.host : frontHostDraft.trim();
+    const portNum = override ? override.port : Number(frontPortDraft.trim());
     void runMutation(
-      () => api.setFront({ host: frontHostDraft.trim(), port: portNum }),
+      () => api.setFront({ host, port: portNum }),
       {
-        success: (next) => t("frontApplySuccess", { endpoint: next.front.endpoint }),
-        onSuccess: () => setFrontTouched(false)
+        success: (next) => override ? t("resetDefaultSuccess", { endpoint: next.front.endpoint }) : t("frontSaveSuccess", { endpoint: next.front.endpoint }),
+        onSuccess: (next) => {
+          setFrontTouched(false);
+          setFrontHostDraft(next.front.host);
+          setFrontPortDraft(String(next.front.configuredPort));
+          onDone?.();
+        }
       }
     );
   };
@@ -839,11 +878,34 @@ function SwitchboardPage(props) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "psb-node", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "psb-node-label", children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("frontDoor") }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "psb-tag psb-tag-outline", children: t("fixed") })
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "psb-tag psb-tag-info", children: t("defaultEditable") })
           ] }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "psb-node-addr psb-mono", children: status?.front.endpoint ?? "127.0.0.1:12480" }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "psb-node-sub", children: t("frontDoorCaption") }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "psb-node-actions", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+              "button",
+              {
+                type: "button",
+                className: "psb-btn psb-btn-sm psb-btn-primary",
+                "aria-expanded": frontEditorOpen,
+                onClick: () => {
+                  if (frontEditorOpen) {
+                    setFrontEditorOpen(false);
+                    setFrontTouched(false);
+                  } else {
+                    setFrontHostDraft(status?.front.host ?? "127.0.0.1");
+                    setFrontPortDraft(String(status?.front.configuredPort ?? 12480));
+                    setFrontTouched(false);
+                    setFrontEditorOpen(true);
+                  }
+                },
+                children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconEdit, { size: 13 }),
+                  t("editFrontDoor")
+                ]
+              }
+            ),
             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "psb-btn psb-btn-sm psb-btn-outline", onClick: () => void onCopy(status?.front.endpoint ?? "127.0.0.1:12480"), children: [
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconCopy, { size: 13 }),
               t("copy")
@@ -873,6 +935,69 @@ function SwitchboardPage(props) {
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "psb-node-addr psb-mono", children: status?.target.endpoint ?? "\u2014" }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "psb-node-sub", children: t("targetCaption") })
         ] })
+      ] }),
+      frontEditorOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { onSubmit: (e) => onApplyFront(e, void 0, () => setFrontEditorOpen(false)), className: "psb-section-row", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "psb-front-form", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "psb-field", style: { flex: "1 1 150px" }, children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", { className: "psb-field-label", htmlFor: "psb-front-host-inline", children: t("frontHostLabel") }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "psb-input-wrap", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+              "input",
+              {
+                id: "psb-front-host-inline",
+                className: "psb-input psb-mono",
+                value: frontHostDraft,
+                spellCheck: false,
+                autoComplete: "off",
+                onChange: (e) => {
+                  setFrontHostDraft(e.target.value);
+                  setFrontTouched(true);
+                }
+              }
+            ) })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "psb-field", style: { flex: "0 1 130px" }, children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", { className: "psb-field-label", htmlFor: "psb-front-port-inline", children: t("frontPortLabel") }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "psb-input-wrap", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+              "input",
+              {
+                id: "psb-front-port-inline",
+                ref: frontPortRef,
+                className: "psb-input psb-mono",
+                value: frontPortDraft,
+                inputMode: "numeric",
+                autoComplete: "off",
+                onChange: (e) => {
+                  setFrontPortDraft(e.target.value);
+                  setFrontTouched(true);
+                }
+              }
+            ) })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "psb-btn psb-btn-primary", disabled: busy, children: t("save") }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+            "button",
+            {
+              type: "button",
+              className: "psb-btn psb-btn-ghost",
+              onClick: () => {
+                setFrontEditorOpen(false);
+                setFrontTouched(false);
+              },
+              children: t("cancel")
+            }
+          ),
+          status && (status.front.host !== "127.0.0.1" || status.front.configuredPort !== 12480) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+            "button",
+            {
+              type: "button",
+              className: "psb-btn psb-btn-ghost",
+              disabled: busy,
+              onClick: (e) => onApplyFront(e, { host: "127.0.0.1", port: 12480 }, () => setFrontEditorOpen(false)),
+              children: t("resetDefaultFront")
+            }
+          )
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "psb-card-desc", children: t("frontEditHint") })
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "psb-divider" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
@@ -1140,43 +1265,21 @@ function SwitchboardPage(props) {
       ),
       advancedOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "psb-divider" }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { onSubmit: onApplyFront, className: "psb-section-row", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "psb-front-form", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "psb-field", style: { flex: "1 1 160px" }, children: [
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", { className: "psb-field-label", htmlFor: "psb-front-host", children: t("frontHostLabel") }),
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "psb-input-wrap", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-                "input",
-                {
-                  id: "psb-front-host",
-                  className: "psb-input psb-mono",
-                  value: frontHostDraft,
-                  spellCheck: false,
-                  onChange: (e) => {
-                    setFrontHostDraft(e.target.value);
-                    setFrontTouched(true);
-                  }
-                }
-              ) })
-            ] }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "psb-field", style: { flex: "0 1 130px" }, children: [
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", { className: "psb-field-label", htmlFor: "psb-front-port", children: t("frontPortLabel") }),
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "psb-input-wrap", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-                "input",
-                {
-                  id: "psb-front-port",
-                  className: "psb-input psb-mono",
-                  value: frontPortDraft,
-                  inputMode: "numeric",
-                  onChange: (e) => {
-                    setFrontPortDraft(e.target.value);
-                    setFrontTouched(true);
-                  }
-                }
-              ) })
-            ] }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "psb-btn psb-btn-primary", disabled: busy, children: t("applyFront") })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "psb-pref-row", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "psb-pref-text", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "psb-pref-title psb-mono", children: status?.front.endpoint ?? "127.0.0.1:12480" }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "psb-pref-desc", children: t("frontEditHint") })
           ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "psb-card-desc", children: t("frontSecurityHint") })
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+            "button",
+            {
+              type: "button",
+              className: "psb-btn psb-btn-outline",
+              disabled: busy || status?.front.host === "127.0.0.1" && status?.front.configuredPort === 12480,
+              onClick: (e) => onApplyFront(e, { host: "127.0.0.1", port: 12480 }),
+              children: t("resetDefaultFront")
+            }
+          )
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "psb-divider" }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "psb-pref-row", children: [

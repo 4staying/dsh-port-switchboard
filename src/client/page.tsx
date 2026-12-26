@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import type { PortsResult, StatusSnapshot } from '../shared/protocol'
 import { writeClipboard } from './clipboard'
 import { describeError, formatBytes, formatClock, formatDuration, formatEndpoint, frontBrowserUrl, hintKey } from './format'
-import { IconChevron, IconCopy, IconExternal, IconRefresh, IconX } from './icons'
+import { IconChevron, IconCopy, IconEdit, IconExternal, IconRefresh, IconX } from './icons'
 import type { SwitchboardApi, TranslateFn } from './types'
 
 type Toast = { kind: 'success' | 'error' | 'info'; text: string }
@@ -54,6 +54,7 @@ export function SwitchboardPage(props: PageProps) {
   const [toast, setToast] = useState<Toast | null>(null)
   const [helpOpen, setHelpOpen] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [frontEditorOpen, setFrontEditorOpen] = useState(false)
   const [presetFormOpen, setPresetFormOpen] = useState(false)
   const [presetName, setPresetName] = useState('')
   const [frontHostDraft, setFrontHostDraft] = useState('')
@@ -62,6 +63,7 @@ export function SwitchboardPage(props: PageProps) {
 
   const targetInputRef = useRef<HTMLInputElement>(null)
   const filterInputRef = useRef<HTMLInputElement>(null)
+  const frontPortRef = useRef<HTMLInputElement>(null)
   const mountedRef = useRef(true)
 
   useEffect(() => {
@@ -71,10 +73,23 @@ export function SwitchboardPage(props: PageProps) {
 
   // Keep front-door draft inputs synced unless the user is actively editing them.
   useEffect(() => {
-    if (!status || frontTouched) return
+    if (!status || frontTouched || frontEditorOpen) return
     setFrontHostDraft(status.front.host)
     setFrontPortDraft(String(status.front.configuredPort))
-  }, [status, frontTouched])
+  }, [status, frontTouched, frontEditorOpen])
+
+  // Focus and select the port digits as soon as the front-door editor opens.
+  useEffect(() => {
+    if (frontEditorOpen) {
+      setFrontTouched(false)
+      const timer = setTimeout(() => {
+        frontPortRef.current?.focus()
+        frontPortRef.current?.select()
+      }, 0)
+      return () => clearTimeout(timer)
+    }
+    return undefined
+  }, [frontEditorOpen])
 
   // Auto-dismiss success/info toasts; error toasts stay until dismissed or next action.
   useEffect(() => {
@@ -200,6 +215,12 @@ export function SwitchboardPage(props: PageProps) {
       if (!isActive() || document.hidden) return
       if (e.key === 'Escape') {
         if (helpOpen) { setHelpOpen(false); return }
+        if (frontEditorOpen) {
+          setFrontEditorOpen(false)
+          setFrontTouched(false)
+          if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+          return
+        }
         if (presetFormOpen) { setPresetFormOpen(false); return }
         const active = document.activeElement
         if (active === filterInputRef.current) { setFilter(''); (active as HTMLElement).blur(); return }
@@ -229,7 +250,7 @@ export function SwitchboardPage(props: PageProps) {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [helpOpen, isActive, loadPorts, presetFormOpen])
+  }, [frontEditorOpen, helpOpen, isActive, loadPorts, presetFormOpen])
 
   const filteredListeners = useMemo(() => {
     const list = ports?.items ?? []
@@ -250,14 +271,22 @@ export function SwitchboardPage(props: PageProps) {
     setToast(ok ? { kind: 'success', text: t('copied') } : { kind: 'error', text: t('copyFailed') })
   }
 
-  const onApplyFront = (e: FormEvent): void => {
+  const onApplyFront = (e: FormEvent, override?: { host: string; port: number }, onDone?: () => void): void => {
     e.preventDefault()
-    const portNum = Number(frontPortDraft.trim())
+    const host = override ? override.host : frontHostDraft.trim()
+    const portNum = override ? override.port : Number(frontPortDraft.trim())
     void runMutation(
-      () => api.setFront({ host: frontHostDraft.trim(), port: portNum }),
+      () => api.setFront({ host, port: portNum }),
       {
-        success: (next) => t('frontApplySuccess', { endpoint: next.front.endpoint }),
-        onSuccess: () => setFrontTouched(false),
+        success: (next) => override
+          ? t('resetDefaultSuccess', { endpoint: next.front.endpoint })
+          : t('frontSaveSuccess', { endpoint: next.front.endpoint }),
+        onSuccess: (next) => {
+          setFrontTouched(false)
+          setFrontHostDraft(next.front.host)
+          setFrontPortDraft(String(next.front.configuredPort))
+          onDone?.()
+        },
       },
     )
   }
@@ -378,11 +407,29 @@ export function SwitchboardPage(props: PageProps) {
             <div className="psb-node">
               <div className="psb-node-label">
                 <span>{t('frontDoor')}</span>
-                <span className="psb-tag psb-tag-outline">{t('fixed')}</span>
+                <span className="psb-tag psb-tag-info">{t('defaultEditable')}</span>
               </div>
               <div className="psb-node-addr psb-mono">{status?.front.endpoint ?? '127.0.0.1:12480'}</div>
               <div className="psb-node-sub">{t('frontDoorCaption')}</div>
               <div className="psb-node-actions">
+                <button
+                  type="button"
+                  className="psb-btn psb-btn-sm psb-btn-primary"
+                  aria-expanded={frontEditorOpen}
+                  onClick={() => {
+                    if (frontEditorOpen) {
+                      setFrontEditorOpen(false)
+                      setFrontTouched(false)
+                    } else {
+                      setFrontHostDraft(status?.front.host ?? '127.0.0.1')
+                      setFrontPortDraft(String(status?.front.configuredPort ?? 12480))
+                      setFrontTouched(false)
+                      setFrontEditorOpen(true)
+                    }
+                  }}
+                >
+                  <IconEdit size={13} />{t('editFrontDoor')}
+                </button>
                 <button type="button" className="psb-btn psb-btn-sm psb-btn-outline" onClick={() => void onCopy(status?.front.endpoint ?? '127.0.0.1:12480')}>
                   <IconCopy size={13} />{t('copy')}
                 </button>
@@ -416,6 +463,59 @@ export function SwitchboardPage(props: PageProps) {
               <div className="psb-node-sub">{t('targetCaption')}</div>
             </div>
           </div>
+
+          {frontEditorOpen && (
+            <form onSubmit={(e) => onApplyFront(e, undefined, () => setFrontEditorOpen(false))} className="psb-section-row">
+              <div className="psb-front-form">
+                <div className="psb-field" style={{ flex: '1 1 150px' }}>
+                  <label className="psb-field-label" htmlFor="psb-front-host-inline">{t('frontHostLabel')}</label>
+                  <div className="psb-input-wrap">
+                    <input
+                      id="psb-front-host-inline"
+                      className="psb-input psb-mono"
+                      value={frontHostDraft}
+                      spellCheck={false}
+                      autoComplete="off"
+                      onChange={(e) => { setFrontHostDraft(e.target.value); setFrontTouched(true) }}
+                    />
+                  </div>
+                </div>
+                <div className="psb-field" style={{ flex: '0 1 130px' }}>
+                  <label className="psb-field-label" htmlFor="psb-front-port-inline">{t('frontPortLabel')}</label>
+                  <div className="psb-input-wrap">
+                    <input
+                      id="psb-front-port-inline"
+                      ref={frontPortRef}
+                      className="psb-input psb-mono"
+                      value={frontPortDraft}
+                      inputMode="numeric"
+                      autoComplete="off"
+                      onChange={(e) => { setFrontPortDraft(e.target.value); setFrontTouched(true) }}
+                    />
+                  </div>
+                </div>
+                <button type="submit" className="psb-btn psb-btn-primary" disabled={busy}>{t('save')}</button>
+                <button
+                  type="button"
+                  className="psb-btn psb-btn-ghost"
+                  onClick={() => { setFrontEditorOpen(false); setFrontTouched(false) }}
+                >
+                  {t('cancel')}
+                </button>
+                {(status && (status.front.host !== '127.0.0.1' || status.front.configuredPort !== 12480)) && (
+                  <button
+                    type="button"
+                    className="psb-btn psb-btn-ghost"
+                    disabled={busy}
+                    onClick={(e) => onApplyFront(e, { host: '127.0.0.1', port: 12480 }, () => setFrontEditorOpen(false))}
+                  >
+                    {t('resetDefaultFront')}
+                  </button>
+                )}
+              </div>
+              <p className="psb-card-desc">{t('frontEditHint')}</p>
+            </form>
+          )}
 
           <div className="psb-divider" />
 
@@ -683,36 +783,20 @@ export function SwitchboardPage(props: PageProps) {
           {advancedOpen && (
             <>
               <div className="psb-divider" />
-              <form onSubmit={onApplyFront} className="psb-section-row">
-                <div className="psb-front-form">
-                  <div className="psb-field" style={{ flex: '1 1 160px' }}>
-                    <label className="psb-field-label" htmlFor="psb-front-host">{t('frontHostLabel')}</label>
-                    <div className="psb-input-wrap">
-                      <input
-                        id="psb-front-host"
-                        className="psb-input psb-mono"
-                        value={frontHostDraft}
-                        spellCheck={false}
-                        onChange={(e) => { setFrontHostDraft(e.target.value); setFrontTouched(true) }}
-                      />
-                    </div>
-                  </div>
-                  <div className="psb-field" style={{ flex: '0 1 130px' }}>
-                    <label className="psb-field-label" htmlFor="psb-front-port">{t('frontPortLabel')}</label>
-                    <div className="psb-input-wrap">
-                      <input
-                        id="psb-front-port"
-                        className="psb-input psb-mono"
-                        value={frontPortDraft}
-                        inputMode="numeric"
-                        onChange={(e) => { setFrontPortDraft(e.target.value); setFrontTouched(true) }}
-                      />
-                    </div>
-                  </div>
-                  <button type="submit" className="psb-btn psb-btn-primary" disabled={busy}>{t('applyFront')}</button>
+              <div className="psb-pref-row">
+                <div className="psb-pref-text">
+                  <span className="psb-pref-title psb-mono">{status?.front.endpoint ?? '127.0.0.1:12480'}</span>
+                  <span className="psb-pref-desc">{t('frontEditHint')}</span>
                 </div>
-                <p className="psb-card-desc">{t('frontSecurityHint')}</p>
-              </form>
+                <button
+                  type="button"
+                  className="psb-btn psb-btn-outline"
+                  disabled={busy || (status?.front.host === '127.0.0.1' && status?.front.configuredPort === 12480)}
+                  onClick={(e) => onApplyFront(e, { host: '127.0.0.1', port: 12480 })}
+                >
+                  {t('resetDefaultFront')}
+                </button>
+              </div>
 
               <div className="psb-divider" />
 

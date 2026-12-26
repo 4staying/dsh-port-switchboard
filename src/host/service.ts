@@ -53,13 +53,17 @@ interface RowDefaults {
   explicitFront: boolean
 }
 
-/** Compute default state file path, isolated per DSH profile so two profiles do not fight over one front door. */
-export function defaultStatePath(config: SwitchboardRowConfig = {}): string {
+/**
+ * Compute default state file path, isolated per DSH profile so two profiles do not fight over one front door.
+ * `process.env.DSH_PROFILE` is only injected into shell subprocesses, not the Host process itself,
+ * so callers pass the authoritative profile name from `ctx.get('profileContext')?.name`.
+ */
+export function defaultStatePath(config: SwitchboardRowConfig = {}, profileName?: string): string {
   if (typeof config.statePath === 'string' && config.statePath.trim()) {
     return path.resolve(config.statePath.trim())
   }
   const dshHome = process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
-  const rawProfile = process.env.DSH_PROFILE || 'default'
+  const rawProfile = profileName || process.env.DSH_PROFILE || 'default'
   const profile = rawProfile.replace(/[^A-Za-z0-9._-]/g, '_')
   return path.join(dshHome, 'port-switchboard', `${profile}.json`)
 }
@@ -131,12 +135,16 @@ export class SwitchboardService {
   private health: { state: HealthState; checkedAt: number; targetKey: string; checking: boolean } =
     { state: 'unknown', checkedAt: 0, targetKey: '', checking: false }
   private closed = false
+  private startRetryTimer: ReturnType<typeof setTimeout> | null = null
+  private startRetriesLeft = 0
 
-  constructor({ config = {}, statePath }: { config?: SwitchboardRowConfig; statePath?: string } = {}) {
+  constructor(
+    { config = {}, statePath, profileName }: { config?: SwitchboardRowConfig; statePath?: string; profileName?: string } = {},
+  ) {
     this.config = config || {}
     const defaults = readRowDefaults(this.config)
     this.rowDefaults = defaults
-    this.store = new StateStore(statePath || defaultStatePath(this.config))
+    this.store = new StateStore(statePath || defaultStatePath(this.config, profileName))
     this.persisted = {
       autoStart: defaults.autoStart,
       presets: [],
@@ -176,13 +184,7 @@ export class SwitchboardService {
     assertNoSelfLoop(this.proxy.requestedPort, this.proxy.targetPort)
 
     if (s.autoStart) {
-      try {
-        await this.proxy.start()
-      } catch (err) {
-        const e = normalizeError(err)
-        this.lastError = { code: e.code, message: e.message, details: e.details }
-        this.addLog('error', `Front door failed to start: ${e.message}`)
-      }
+      await this.startWithRetry(true)
     } else {
       this.addLog('info', 'Auto-start is off; front door is currently stopped.')
     }
@@ -296,6 +298,16 @@ export class SwitchboardService {
   }
 
   async start(): Promise<StatusSnapshot> {
+    return this.startWithRetry(true)
+  }
+
+  /**
+   * Start the front door; when another (previous) instance is still releasing the port during
+   * profile recomposition / HMR (EADDRINUSE), retry in the background for a bounded window instead
+   * of staying permanently stopped after the old listener closes.
+   */
+  private async startWithRetry(allowAutoRetry: boolean): Promise<StatusSnapshot> {
+    this.clearStartRetry()
     try {
       await this.proxy.start()
       this.lastError = null
@@ -303,11 +315,50 @@ export class SwitchboardService {
       const e = normalizeError(err)
       this.lastError = { code: e.code, message: e.message, details: e.details }
       this.addLog('error', `Front door start failed: ${e.message}`)
+      if (allowAutoRetry && e.code === 'EADDRINUSE') {
+        this.scheduleStartRetry()
+      }
     }
     return this.getStatus({ probe: false })
   }
 
+  private scheduleStartRetry(): void {
+    if (this.closed) return
+    if (this.startRetriesLeft <= 0) this.startRetriesLeft = 20 // ~12 seconds total budget
+    if (this.startRetryTimer) return
+    this.startRetryTimer = setTimeout(() => {
+      this.startRetryTimer = null
+      if (this.closed || this.proxy.running) return
+      this.startRetriesLeft -= 1
+      this.proxy.start().then(() => {
+        if (this.closed) return
+        this.lastError = null
+        this.startRetriesLeft = 0
+        this.addLog('info', `Front door recovered automatically on ${this.proxy.snapshot().listenEndpoint}.`)
+      }).catch((err: unknown) => {
+        if (this.closed) return
+        const e = normalizeError(err)
+        this.lastError = { code: e.code, message: e.message, details: e.details }
+        if (e.code === 'EADDRINUSE' && this.startRetriesLeft > 0) {
+          this.scheduleStartRetry()
+        } else if (this.startRetriesLeft <= 0) {
+          this.addLog('warn', `Front door auto-retry stopped after repeated bind failures on ${this.proxy.requestedPort}.`)
+        }
+      })
+    }, 600)
+    this.startRetryTimer.unref?.()
+  }
+
+  private clearStartRetry(): void {
+    if (this.startRetryTimer) {
+      clearTimeout(this.startRetryTimer)
+      this.startRetryTimer = null
+    }
+    this.startRetriesLeft = 0
+  }
+
   async stop(): Promise<StatusSnapshot> {
+    this.clearStartRetry()
     await this.proxy.stop()
     this.lastError = null
     return this.getStatus({ probe: false })
@@ -326,6 +377,7 @@ export class SwitchboardService {
 
   async setAutoStart(enabled: boolean): Promise<StatusSnapshot> {
     this.persisted.autoStart = Boolean(enabled)
+    if (!enabled) this.clearStartRetry()
     await this.persistSnapshot()
     return this.getStatus({ probe: false })
   }
@@ -418,6 +470,7 @@ export class SwitchboardService {
   /** Close all sockets and stop background activity. */
   async dispose(): Promise<void> {
     this.closed = true
+    this.clearStartRetry()
     await this.proxy.dispose()
   }
 }
