@@ -1,19 +1,9 @@
 /** Pure formatting and error-localization helpers for the Switchboard panel. */
 
-import {
-  SwitchboardError,
-  formatEndpoint,
-  isLoopbackHost,
-  type ErrorInfo,
-} from "../protocol/index.ts";
+import { SwitchboardError, type ErrorInfo } from "../protocol/index.ts";
 import type { LocaleKey, Translator } from "./i18n.ts";
 
-export { formatEndpoint, isLoopbackHost };
-
-export function frontBrowserUrl(host: string, port: number): string {
-  const mapped = host === "0.0.0.0" || host === "*" ? "127.0.0.1" : host === "::" ? "::1" : host;
-  return `http://${formatEndpoint(mapped, port)}/`;
-}
+export { formatEndpoint, frontBrowserUrl, isLoopbackHost } from "../protocol/endpoints.ts";
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -66,12 +56,15 @@ export function hintKey(hint: string | null): LocaleKey | null {
 }
 
 export function describeError(error: unknown, t: Translator): string {
+  if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+    return t("errTimeout");
+  }
   const raw =
     error instanceof SwitchboardError
       ? error
       : new SwitchboardError(
           (error as Partial<ErrorInfo> | null)?.code || "UNKNOWN",
-          error instanceof Error ? error.message : String(error),
+          (error as Partial<ErrorInfo> | null)?.message || String(error),
           ((error as Partial<ErrorInfo> | null)?.details as Record<string, unknown>) || {},
         );
   const details = raw.details || {};
@@ -102,6 +95,8 @@ export function describeError(error: unknown, t: Translator): string {
       return t("errINVALID_ENDPOINT");
     case "INVALID_PRESET_NAME":
       return t("errINVALID_PRESET_NAME");
+    case "PRESET_CONFLICT":
+      return t("errPRESET_CONFLICT");
     case "TOO_MANY_PRESETS":
       return t("errTOO_MANY_PRESETS");
     case "port-switchboard/forbidden":
@@ -113,9 +108,6 @@ export function describeError(error: unknown, t: Translator): string {
       if (/abort|timeout/i.test(raw.message)) return t("errTimeout");
       return t("errTransport", { detail: raw.message });
     default:
-      if (raw instanceof Error && (raw.name === "TimeoutError" || raw.name === "AbortError")) {
-        return t("errTimeout");
-      }
       return raw.message || t("errGeneric");
   }
 }

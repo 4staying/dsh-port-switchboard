@@ -139,9 +139,10 @@ export async function resolveProcOwners(
     return owners;
   }
   const pids = entries.filter((e) => /^\d+$/.test(e));
+  const remaining = new Set(wantedInodes);
   let cursor = 0;
   const worker = async (): Promise<void> => {
-    while (cursor < pids.length) {
+    while (remaining.size && cursor < pids.length) {
       const pidText = pids[cursor++];
       const pid = Number(pidText);
       let fds: string[];
@@ -152,10 +153,11 @@ export async function resolveProcOwners(
       }
       const matched: string[] = [];
       for (const fd of fds) {
+        if (!remaining.size) break;
         try {
           const target = await fs.readlink(`/proc/${pidText}/fd/${fd}`);
           const m = /^socket:\[(\d+)\]$/.exec(target);
-          if (m && wantedInodes.has(m[1])) matched.push(m[1]);
+          if (m && remaining.delete(m[1])) matched.push(m[1]);
         } catch {
           // fd closed mid-scan or no permission.
         }
@@ -182,17 +184,19 @@ export async function resolveProcOwners(
   return owners;
 }
 
-/** Parse `lsof -Fpcn` output. */
+/** Parse `lsof -Fpcnt` output. */
 export function parseLsofFieldOutput(text: string): RawListener[] {
   const rows: RawListener[] = [];
   let pid: number | null = null;
   let process = "—";
+  let ipv6 = false;
   for (const line of String(text || "").split("\n")) {
     if (!line) continue;
     const tag = line[0];
     const value = line.slice(1);
     if (tag === "p") pid = /^\d+$/.test(value) ? Number(value) : null;
     else if (tag === "c") process = value.replace(/\.exe$/i, "") || "—";
+    else if (tag === "t") ipv6 = value === "IPv6";
     else if (tag === "n") {
       const raw = value.trim();
       const colon = raw.lastIndexOf(":");
@@ -200,7 +204,7 @@ export function parseLsofFieldOutput(text: string): RawListener[] {
       let host = raw.slice(0, colon);
       const port = Number(raw.slice(colon + 1));
       if (!Number.isInteger(port) || port <= 0 || port > 65535) continue;
-      if (host === "*") host = "0.0.0.0";
+      if (host === "*") host = ipv6 ? "::" : "0.0.0.0";
       else if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
       rows.push({ host, port, pid, process });
     }
@@ -208,7 +212,7 @@ export function parseLsofFieldOutput(text: string): RawListener[] {
   return rows;
 }
 
-/** Parse Windows `netstat -ano -p TCP` output. */
+/** Parse Windows `netstat -ano` output. */
 export function parseNetstatWindows(text: string): RawListener[] {
   const rows: RawListener[] = [];
   for (const line of String(text || "").split(/\r?\n/)) {
@@ -244,7 +248,7 @@ async function readProcListeners(): Promise<RawListener[] | null> {
 }
 
 async function readLsofListeners(): Promise<RawListener[]> {
-  const { stdout } = await execFileAsync("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"], {
+  const { stdout } = await execFileAsync("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcnt"], {
     timeout: 5000,
     maxBuffer: 8 * 1024 * 1024,
   });
@@ -252,7 +256,7 @@ async function readLsofListeners(): Promise<RawListener[]> {
 }
 
 async function readNetstatListeners(): Promise<RawListener[]> {
-  const { stdout } = await execFileAsync("netstat", ["-ano", "-p", "TCP"], {
+  const { stdout } = await execFileAsync("netstat", ["-ano"], {
     timeout: 5000,
     maxBuffer: 8 * 1024 * 1024,
   });
@@ -291,26 +295,13 @@ export async function scanListeners(
       raw = await readProcListeners();
       source = "/proc/net/tcp";
     }
-    if (raw === null && (platform === "darwin" || platform === "linux")) {
-      try {
-        raw = await readLsofListeners();
-        source = "lsof";
-      } catch (err) {
-        if (platform === "darwin") throw err;
-      }
-    }
     if (raw === null && platform === "win32") {
-      raw = await readNetstatListeners();
       source = "netstat";
+      raw = await readNetstatListeners();
     }
     if (raw === null) {
-      try {
-        raw = await readLsofListeners();
-        source = "lsof";
-      } catch (err) {
-        error = err instanceof Error ? err.message : String(err);
-        raw = [];
-      }
+      source = "lsof";
+      raw = await readLsofListeners();
     }
   } catch (err) {
     error = err instanceof Error ? err.message : String(err);
@@ -321,15 +312,20 @@ export async function scanListeners(
   for (const item of raw) {
     if (item.port <= 0 || excluded.has(item.port)) continue;
     const processName = (item.process || "—").replace(/\.exe$/i, "") || "—";
-    const key =
-      item.pid !== null
-        ? `${item.port}|pid:${item.pid}`
-        : `${item.port}|host:${item.host}|${processName}`;
+    // One process can serve distinct applications on the same port at different addresses.
+    let destination: string;
+    try {
+      destination = connectHost(item.host);
+    } catch {
+      // An incomplete OS record must not hide all other listeners.
+      continue;
+    }
+    const key = `${item.port}|${destination}|${item.pid ?? processName}`;
     const prev = chosen.get(key);
     if (!prev || hostRank(item.host) < hostRank(prev.host)) {
       chosen.set(key, {
         host: item.host,
-        connectHost: connectHost(item.host),
+        connectHost: destination,
         port: item.port,
         pid: item.pid,
         process: processName,

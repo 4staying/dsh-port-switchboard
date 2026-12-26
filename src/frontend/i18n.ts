@@ -29,7 +29,8 @@ export const en = {
   frontSecurityHint:
     "Binding 0.0.0.0 or another non-loopback address exposes this front door (and anything behind it) to your local network without authentication. Prefer 127.0.0.1 unless you intentionally want LAN access.",
   nonLoopbackFrontTag: "Exposed to network",
-  nonLoopbackTargetHint: "Target is outside loopback — traffic crosses the network unencrypted.",
+  nonLoopbackTargetHint:
+    "The target uses a non-loopback address. The switchboard forwards traffic without adding encryption.",
   frontDoorCaption:
     "Point bookmarks, scripts, IDEs and tunnels here. Normally you only switch the target — the front door stays put.",
   target: "Current target",
@@ -81,7 +82,9 @@ export const en = {
   scanning: "Scanning…",
   scannedAt: "Scanned at {time}",
   portsTruncated:
-    "Showing the first 300 listeners only. Use the filter box to narrow down ports beyond that.",
+    "Search covers the first 300 listeners. To use another port, enter it in Switch target.",
+  scanFailed: "Could not read the list of listening ports. Try rescanning.",
+  sessionsTruncated: "Showing the first {n} active connections. Totals include all connections.",
   noPorts: "No local TCP listeners found yet.",
   noPortsMatch: "No listening ports match this filter.",
   clearFilter: "Clear filter",
@@ -134,6 +137,7 @@ export const en = {
   errINVALID_PORT: "Invalid port {port}: use an integer between 1 and 65535.",
   errINVALID_ENDPOINT: "Invalid address. Use a port like 3000 or host:port like 127.0.0.1:3000.",
   errINVALID_PRESET_NAME: "Preset name cannot be empty.",
+  errPRESET_CONFLICT: "Another preset already uses this target.",
   errTOO_MANY_PRESETS: "Too many presets (max 32). Delete one first.",
   errForbidden: "Owner session required to control the switchboard.",
   errTimeout: "Operation timed out. Check current status and retry.",
@@ -170,7 +174,7 @@ export const zh: Record<keyof typeof en, string> = {
   frontSecurityHint:
     "绑定 0.0.0.0 或其他非回环地址会把前门（以及它背后的服务）无鉴权暴露给局域网。除非明确需要局域网访问，建议保持 127.0.0.1。",
   nonLoopbackFrontTag: "对网络开放",
-  nonLoopbackTargetHint: "目标不在本机回环地址，转发流量将在网络上明文传输。",
+  nonLoopbackTargetHint: "目标使用非回环地址，端口路由会原样转发流量，不额外加密。",
   frontDoorCaption:
     "书签、脚本、IDE、隧道日常认这个地址即可；平时只需切换下方目标，前门端口不用动。",
   target: "当前目标",
@@ -220,7 +224,9 @@ export const zh: Record<keyof typeof en, string> = {
   refresh: "重新扫描",
   scanning: "扫描中…",
   scannedAt: "扫描于 {time}",
-  portsTruncated: "监听端口较多，仅显示前 300 条；请用上方筛选框输入端口号或进程名缩小范围。",
+  portsTruncated: "仅显示和筛选前 300 条记录。要使用其他端口，请在「切换目标」中直接输入端口号。",
+  scanFailed: "无法读取监听端口列表，请尝试重新扫描。",
+  sessionsTruncated: "仅显示最早建立的 {n} 条活跃连接，统计数字包含全部连接。",
   noPorts: "暂未发现本地 TCP 监听端口。",
   noPortsMatch: "没有符合当前筛选条件的监听端口。",
   clearFilter: "清空筛选",
@@ -273,6 +279,7 @@ export const zh: Record<keyof typeof en, string> = {
   errINVALID_PORT: "端口 {port} 无效：请输入 1–65535 的整数。",
   errINVALID_ENDPOINT: "地址格式无效。请输入端口（如 3000）或 host:port（如 127.0.0.1:3000）。",
   errINVALID_PRESET_NAME: "预设名称不能为空。",
+  errPRESET_CONFLICT: "其他预设已使用这个目标。",
   errTOO_MANY_PRESETS: "预设数量已达上限（32 个），请先删除不需要的预设。",
   errForbidden: "需要所有者权限才能控制端口路由。",
   errTimeout: "操作超时，请刷新查看当前状态后重试。",

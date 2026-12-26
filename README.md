@@ -61,8 +61,10 @@ Requires DeepSeek Harness `0.2.2-rc.5` or later.
 
 - **Changing the front-door port**: the old port stops accepting new connections right away (existing connections finish normally). Update any bookmarks or scripts that pointed to the old port.
 - **Target not running yet**: on a fresh install the default target is `3000`. If nothing listens there yet, the panel shows the target as unreachable and connections through the front door close immediately (`curl` shows an empty reply / exit 52). Starting a service on that port or switching to another port resolves it immediately.
+- Browsers may reuse an existing TCP connection even when you refresh or open another tab. Wait for that connection to close, or stop and restart the front door if you can disconnect all active sessions.
+- **Open in browser** uses `http://`. For an HTTPS service, use `https://` with a hostname covered by its certificate. The front door passes TLS through unchanged.
 - **Transparent TCP forwarding**: traffic passes straight through without terminating TLS or rewriting `Host`/`Location` headers. Apps that return absolute URLs pointing to their internal port can send the browser directly to that port; relative paths work seamlessly.
-- **Privacy & security**: the front door binds to `127.0.0.1` by default. Binding `0.0.0.0` makes it reachable from your local network (the panel shows a warning). Reachability checks open a brief local TCP connection to the target every few seconds; listening-port discovery only reads local system tables. Settings are stored under `~/.dsh/port-switchboard/<profile>.json`.
+- **Privacy & security**: the front door binds to `127.0.0.1` by default. Binding `0.0.0.0` makes it reachable from your local network (the panel shows a warning). Port discovery and settings storage run on the DSH host. Forwarded traffic and reachability checks go to the target you select, which can be on another machine. While the panel is active, it checks reachability every few seconds by opening a short TCP connection to the target. Settings are stored under `~/.dsh/port-switchboard/<profile>.json`.
 - **Disabling or removing**: stops the front door, closes forwarded connections, and removes the sidebar page.
 
 ## License

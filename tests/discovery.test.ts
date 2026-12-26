@@ -48,3 +48,44 @@ test("scanListeners discovers a real local TCP listener on this machine", async 
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test("wildcard listeners keep the correct address family on macOS and Windows", () => {
+  const lsof = parseLsofFieldOutput("p123\ncnode\nf20\ntIPv6\nn*:5173\nf21\ntIPv4\nn*:5173");
+  assert.deepEqual(
+    lsof.map((row) => row.host),
+    ["::", "0.0.0.0"],
+  );
+  const windows = parseNetstatWindows(
+    "  TCP    [::]:5173   [::]:0   LISTENING   777\r\n  UDP    [::]:5173   *:*  777",
+  );
+  assert.deepEqual(windows, [{ host: "::", port: 5173, pid: 777, process: "—" }]);
+});
+
+test("two local services in one process on the same port remain independently selectable", async (ctx) => {
+  const ipv4 = net.createServer();
+  const ipv6 = net.createServer();
+  const bind = (server: net.Server, host: string, port = 0) =>
+    new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen({ port, host }, resolve);
+    });
+  try {
+    await bind(ipv4, "127.0.0.1");
+    const port = (ipv4.address() as net.AddressInfo).port;
+    try {
+      await bind(ipv6, "::1", port);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "EADDRNOTAVAIL" || code === "EAFNOSUPPORT" || code === "EADDRINUSE")
+        return ctx.skip("IPv6 loopback is unavailable on the selected port");
+      throw err;
+    }
+    const result = await scanListeners();
+    const hosts = result.listeners.filter((l) => l.port === port).map((l) => l.connectHost);
+    assert.ok(hosts.includes("127.0.0.1"));
+    assert.ok(hosts.includes("::1"));
+  } finally {
+    ipv4.close();
+    ipv6.close();
+  }
+});

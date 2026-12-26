@@ -48,9 +48,9 @@ Then in **Plugins → Add plugin** select the **`bundle/`** directory (or run `d
 
 ### Notes
 
-- **Layer 4 forwarding**: HTTP and WebSocket (Vite HMR, Jupyter kernels) pass straight through. TLS is not terminated and `Host`/`Location` headers are not rewritten — absolute redirect URLs with an internal port may bypass the front door.
+- **Transparent forwarding**: HTTP and WebSockets pass straight through. The browser button uses `http://`. For HTTPS, use `https://` with a hostname covered by the service certificate. The front door passes TLS, headers and redirects through unchanged. Apps using relative paths work seamlessly; apps that generate absolute URLs containing their own internal port may send your browser directly to that port.
 - **Unreachable target**: switching target affects new connections only. If the target port has no service running (like default `3000` before you start it), the front door closes new connections immediately (`curl` sees an empty reply / exit 52); the panel explains this next to the health badge.
-- **Privacy & security**: status checks open a brief local TCP connection to the target every few seconds; port discovery only reads local system tables. Control is restricted to the owner session. Binding `0.0.0.0` exposes the front door to your local network without authentication (the panel warns about this) — keep `127.0.0.1` unless you want LAN access.
+- **Privacy & security**: Forwarded traffic and reachability checks go to the target you select, which can be on another machine. While the panel is active, reachability checks open a short TCP connection to the target every few seconds. Port discovery reads local system information. Control is restricted to the owner session. Binding `0.0.0.0` exposes the front door to your local network without authentication (the panel warns about this) — keep `127.0.0.1` unless you want LAN access.
 - **Persistence**: settings are saved per profile to `~/.dsh/port-switchboard/<profile>.json` and survive restarts.
 - **Disabling or removing**: stops the front door, disconnects forwarded connections, and removes the sidebar page.
 
@@ -97,9 +97,9 @@ npm run build
 
 ### 使用说明
 
-- **透明转发**：HTTP 与 WebSocket（Vite 热更新、Jupyter kernel）原样穿透；不解析 TLS、不改写 `Host`/`Location` 头——带内部端口绝对地址的跳转链接可能绕过前门。
+- **透明转发**：HTTP 与 WebSocket 原样穿透。「浏览器打开」使用 `http://`。如目标提供 HTTPS 服务，请使用 `https://` 和证书覆盖的主机名。前门原样转发 TLS 流量、请求头和跳转地址。使用相对路径的应用完全无感；若应用生成包含自身内部端口的绝对链接，浏览器可能会直接访问那个端口。
 - **目标未启动时**：切换目标只影响新连接。若目标端口还没服务（比如默认的 `3000` 还没启动服务），前门会立即断开连接（如 `curl` 显示空响应、退出码 52），面板会在状态标签旁给出说明。
-- **隐私与安全**：可达性检测每隔几秒对当前目标发起一次短暂本地 TCP 连接；端口发现只读取本机系统信息。控制仅限所有者会话。绑定 `0.0.0.0` 会把前门无鉴权开放给局域网（面板有警告提醒）——不需要局域网访问时请保持 `127.0.0.1`。
+- **隐私与安全**：流量转发和可达性检测会连接你选择的目标，包括其他机器上的服务。面板处于活动状态时，每隔几秒会向目标发起一次短暂的 TCP 连接来检测可达性。端口发现只读取本机系统信息。控制仅限所有者会话。绑定 `0.0.0.0` 会把前门无鉴权开放给局域网（面板有警告提醒）——不需要局域网访问时请保持 `127.0.0.1`。
 - **持久化**：设置按 profile 保存在 `~/.dsh/port-switchboard/<profile>.json`，重启后自动沿用。
 - **停用或移除**：自动关闭前门、断开转发连接，并移除左侧栏页面。
 

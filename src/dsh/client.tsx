@@ -34,7 +34,7 @@ class Boundary extends React.Component<
       <div role="alert" style={{ padding: 16 }}>
         {this.props.t("renderFailed", { error: this.state.error })}
         <div style={{ marginTop: 8 }}>
-          <button type="button" onClick={() => this.setState({})}>
+          <button type="button" onClick={() => this.setState({ error: undefined })}>
             {this.props.t("retry")}
           </button>
         </div>

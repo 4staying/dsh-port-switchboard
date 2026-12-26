@@ -2,6 +2,7 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import type { Endpoint, Preset, RecentTarget } from "../protocol/types.ts";
 import { connectHost, normalizeHost, validatePort } from "../protocol/endpoints.ts";
 
@@ -23,6 +24,7 @@ export interface PersistedState {
 export interface StateDefaults {
   front: Endpoint;
   target: Endpoint;
+  autoStart?: boolean;
 }
 
 export interface LoadResult {
@@ -35,7 +37,7 @@ function defaultState(defaults: StateDefaults): PersistedState {
     version: 1,
     front: { ...defaults.front },
     target: { ...defaults.target },
-    autoStart: true,
+    autoStart: defaults.autoStart ?? true,
     presets: DEFAULT_PRESETS.map((p) => ({ ...p })),
     recentTargets: [],
   };
@@ -110,7 +112,7 @@ export function sanitizeState(raw: unknown, defaults: StateDefaults): PersistedS
     version: 1,
     front,
     target,
-    autoStart: typeof obj.autoStart === "boolean" ? obj.autoStart : true,
+    autoStart: typeof obj.autoStart === "boolean" ? obj.autoStart : base.autoStart,
     presets,
     recentTargets: recentTargets.slice(0, 8),
   };
@@ -119,7 +121,6 @@ export function sanitizeState(raw: unknown, defaults: StateDefaults): PersistedS
 export class StateStore {
   readonly filePath: string;
   private writeQueue: Promise<void> = Promise.resolve();
-  private tempCounter = 0;
 
   constructor(filePath: string) {
     this.filePath = filePath;
@@ -161,12 +162,10 @@ export class StateStore {
     const run = this.writeQueue.then(async () => {
       const dir = path.dirname(this.filePath);
       await fs.mkdir(dir, { recursive: true });
-      const tmp = path.join(
-        dir,
-        `.${path.basename(this.filePath)}.${process.pid}.${++this.tempCounter}.tmp`,
-      );
+      // Old and new plugin instances may briefly coexist in the same process.
+      const tmp = path.join(dir, `.${path.basename(this.filePath)}.${randomUUID()}.tmp`);
       try {
-        await fs.writeFile(tmp, payload, { encoding: "utf8", mode: 0o600 });
+        await fs.writeFile(tmp, payload, { encoding: "utf8", mode: 0o600, flag: "wx" });
         await fs.rename(tmp, this.filePath);
       } catch (err) {
         await fs.rm(tmp, { force: true }).catch(() => {});
@@ -175,5 +174,9 @@ export class StateStore {
     });
     this.writeQueue = run.catch(() => {});
     return run;
+  }
+
+  flush(): Promise<void> {
+    return this.writeQueue;
   }
 }

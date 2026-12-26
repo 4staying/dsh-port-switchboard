@@ -1,4 +1,4 @@
-import { afterEach, test } from "vitest";
+import { afterEach, test, vi } from "vitest";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import net from "node:net";
@@ -149,4 +149,196 @@ test("owner RPC bridge rejects non-owner peers and switchTarget never clears lis
     assert.equal(st.running, false);
     assert.equal(st.lastError?.code, "EADDRINUSE");
   }
+});
+
+test("autoStart config is the fallback for missing or incomplete state, saved preferences win", async () => {
+  const file = path.join(await tempDir("psb-defaults-"), "state.json");
+  for (const contents of [null, "{}", "{broken", '{"autoStart":true}']) {
+    if (contents) await fs.writeFile(file, contents);
+    const service = new SwitchboardService({
+      config: { port: 0, autoStart: false },
+      statePath: file,
+    });
+    try {
+      const status = await service.init();
+      assert.equal(status.autoStart, contents === '{"autoStart":true}');
+      assert.equal(status.running, status.autoStart);
+    } finally {
+      await service.dispose();
+    }
+  }
+});
+
+test("selecting the same target retries a failed save and persists recent targets", async () => {
+  const dir = await tempDir("psb-save-");
+  const file = path.join(dir, "settings", "state.json");
+  const service = new SwitchboardService({
+    config: { port: 0, autoStart: false },
+    statePath: file,
+  });
+  cleanups.push(() => service.dispose());
+  await service.init();
+  await fs.writeFile(path.dirname(file), "blocked");
+  const failed = await service.switchTarget(4444);
+  assert.equal(failed.warningCode, "PERSIST_FAILED");
+  await fs.unlink(path.dirname(file));
+  const saved = await service.switchTarget(4444);
+  assert.equal(saved.warningCode, null);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")).recentTargets, saved.recentTargets);
+});
+
+test("stopping during a failed start prevents a background restart", async () => {
+  const blocker = net.createServer();
+  await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+  const busyPort = (blocker.address() as net.AddressInfo).port;
+  cleanups.push(() => new Promise<void>((resolve) => blocker.close(() => resolve())));
+  const service = new SwitchboardService({
+    statePath: path.join(await tempDir("psb-stop-"), "state.json"),
+  });
+  cleanups.push(() => service.dispose());
+  service.proxy.requestedPort = busyPort;
+  const [, stopped] = await Promise.all([service.start(), service.stop()]);
+  assert.equal(stopped.running, false);
+  assert.equal(stopped.startupRetrying, false);
+  assert.equal(stopped.lastError, null);
+});
+
+test("a saved target conflicting with the configured front is visible and repairable", async () => {
+  const file = path.join(await tempDir("psb-conflict-"), "state.json");
+  await fs.writeFile(file, JSON.stringify({ target: { host: "127.0.0.1", port: 4567 } }));
+  const service = new SwitchboardService({ config: { port: 4567 }, statePath: file });
+  cleanups.push(() => service.dispose());
+  const status = await service.init();
+  assert.equal(status.running, false);
+  assert.equal(status.lastError?.code, "SELF_LOOP");
+  const repaired = await service.switchTarget(4568);
+  assert.equal(repaired.lastError, null);
+  assert.equal(repaired.running, false);
+});
+
+test("background retry recovers after the previous listener releases the port", async () => {
+  const blocker = net.createServer();
+  await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+  const port = (blocker.address() as net.AddressInfo).port;
+  cleanups.push(() => new Promise<void>((resolve) => blocker.close(() => resolve())));
+  const service = new SwitchboardService({
+    config: { port },
+    statePath: path.join(await tempDir("psb-recover-"), "state.json"),
+  });
+  cleanups.push(() => service.dispose());
+  assert.equal((await service.init()).startupRetrying, true);
+  await new Promise<void>((resolve) => blocker.close(() => resolve()));
+  await vi.waitFor(() => assert.equal(service.getStatus({ probe: false }).running, true), {
+    timeout: 3000,
+  });
+  const status = service.getStatus({ probe: false });
+  assert.equal(status.startupRetrying, false);
+  assert.equal(status.lastError, null);
+  assert.equal(status.front.boundPort, port);
+});
+
+test("invalid RPC flags cannot silently change a saved auto-start preference", async () => {
+  const file = path.join(await tempDir("psb-pref-"), "state.json");
+  const service = new SwitchboardService({
+    config: { port: 0, autoStart: false },
+    statePath: file,
+  });
+  cleanups.push(() => service.dispose());
+  await service.init();
+  const handle = createWireServerHandler(service);
+  for (const enabled of ["false", 1, undefined, null]) {
+    const result = await handle("setAutoStart", { enabled });
+    assert.equal(result.ok, false);
+    assert.equal(service.getStatus({ probe: false }).autoStart, false);
+  }
+  await assert.rejects(fs.access(file), { code: "ENOENT" });
+});
+
+test("overlapping stores in one host use independent temp files and commit valid snapshots", async () => {
+  const dir = await tempDir("psb-overlap-");
+  const file = path.join(dir, "state.json");
+  const store = new StateStore(file);
+  const { state } = await store.load({
+    front: { host: "127.0.0.1", port: 12480 },
+    target: { host: "127.0.0.1", port: 3000 },
+  });
+  const writes = Array.from({ length: 8 }, (_, index) => ({
+    ...state,
+    target: { host: "127.0.0.1", port: 3000 + index },
+  }));
+  await Promise.all(writes.map((value) => new StateStore(file).save(value)));
+  const actual = JSON.parse(await fs.readFile(file, "utf8"));
+  assert.deepEqual(actual, writes[actual.target.port - 3000]);
+  assert.deepEqual(await fs.readdir(dir), ["state.json"]);
+});
+
+test("disposal waits for the most recent queued settings write", async () => {
+  const file = path.join(await tempDir("psb-flush-"), "state.json");
+  const service = new SwitchboardService({
+    config: { port: 0, autoStart: false },
+    statePath: file,
+  });
+  await service.init();
+  const writes = Array.from({ length: 8 }, (_, i) => service.switchTarget(5000 + i));
+  await service.dispose();
+  const actual = JSON.parse(await fs.readFile(file, "utf8"));
+  await Promise.all(writes);
+  assert.equal(actual.target.port, 5007);
+  assert.deepEqual(
+    actual.recentTargets.map((target: { port: number }) => target.port),
+    [5007, 5006, 5005, 5004, 5003, 5002, 5001, 5000],
+  );
+});
+
+test("stopping while state loads cancels automatic startup", async () => {
+  const service = new SwitchboardService({
+    config: { port: 0 },
+    statePath: path.join(await tempDir("psb-loading-"), "state.json"),
+  });
+  cleanups.push(() => service.dispose());
+  await Promise.all([service.init(), service.stop()]);
+  const status = service.getStatus({ probe: false });
+  assert.equal(status.running, false);
+  assert.equal(status.front.boundHost, null);
+});
+
+test("initialization can be disposed before activation without installing a stale RPC route", async () => {
+  const { apply } = await import("../src/dsh/service.ts");
+  const inject = vi.fn();
+  const cleanup: Array<() => unknown> = [];
+  const statePath = path.join(await tempDir("psb-host-"), "state.json");
+  const activation = apply(
+    {
+      effect(install) {
+        const dispose = install();
+        if (typeof dispose === "function") cleanup.push(() => dispose());
+      },
+      inject,
+    },
+    { port: 0, statePath },
+  );
+  await Promise.all(cleanup.map((dispose) => dispose()));
+  await activation;
+  assert.equal(inject.mock.calls.length, 0);
+});
+
+test("undo preserves preset identity and conflicting edits never overwrite another preset", async () => {
+  const file = path.join(await tempDir("psb-presets-"), "state.json");
+  const service = new SwitchboardService({
+    config: { port: 0, autoStart: false },
+    statePath: file,
+  });
+  cleanups.push(() => service.dispose());
+  const original = await service.init();
+  const [first, second] = original.presets;
+  await service.deletePreset(first.id);
+  const undone = await service.savePreset({ id: first.id, name: first.name, target: first });
+  assert.deepEqual(
+    undone.presets.find((p) => p.id === first.id),
+    first,
+  );
+  await assert.rejects(service.savePreset({ id: first.id, name: "collision", target: second }), {
+    code: "PRESET_CONFLICT",
+  });
+  assert.deepEqual(service.getStatus({ probe: false }).presets, undone.presets);
 });

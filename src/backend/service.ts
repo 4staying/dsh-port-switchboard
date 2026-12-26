@@ -1,8 +1,8 @@
-import { SwitchboardError } from "../protocol/errors.ts";
 /** Shared Switchboard domain service used by the Web RPC bridge and plugin lifecycle. */
 
 import os from "node:os";
 import path from "node:path";
+import { SwitchboardError, toSwitchboardError } from "../protocol/errors.ts";
 import type {
   Endpoint,
   ErrorInfo,
@@ -13,8 +13,9 @@ import type {
   Preset,
   RecentTarget,
   StatusSnapshot,
+  SwitchboardBackend,
 } from "../protocol/types.ts";
-import { scanListeners, type ScannedListener } from "./discovery.ts";
+import { scanListeners, type ScanResult } from "./discovery.ts";
 import { probeTcp, SwitchboardProxy } from "./proxy.ts";
 import { DEFAULT_PRESETS, StateStore } from "./store.ts";
 import {
@@ -25,8 +26,11 @@ import {
   assertNoSelfLoop,
   connectHost,
   formatEndpoint,
+  frontBrowserUrl,
+  isLoopbackHost,
   normalizeHost,
   parseEndpoint,
+  sameEndpoint,
   validatePort,
 } from "../protocol/endpoints.ts";
 
@@ -96,7 +100,6 @@ function readRowDefaults(config: SwitchboardRowConfig): RowDefaults {
       port: validatePort(config.targetPort),
     };
   }
-  assertNoSelfLoop(frontPort, target.port);
 
   return {
     front: { host: frontHost, port: frontPort },
@@ -106,29 +109,7 @@ function readRowDefaults(config: SwitchboardRowConfig): RowDefaults {
   };
 }
 
-function formatUrlHost(host: string): string {
-  return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
-}
-
-function isLoopback(host: string): boolean {
-  return host === "127.0.0.1" || host === "::1" || host.startsWith("127.");
-}
-
-function normalizeError(err: unknown): SwitchboardError {
-  if (err instanceof SwitchboardError) return err;
-  const code =
-    err && typeof (err as NodeJS.ErrnoException).code === "string"
-      ? (err as NodeJS.ErrnoException).code!
-      : "SWITCHBOARD_ERROR";
-  return new SwitchboardError(code, err instanceof Error ? err.message : String(err));
-}
-
-/**
- * The Switchboard service. Implements every user operation once so the sidebar panel,
- * Connection RPC bridge, and the agent tool all share identical behavior.
- */
-import type { SwitchboardBackend } from "../protocol/types.ts";
-
+/** Shared by the sidebar RPC bridge and the plugin lifecycle. */
 export class SwitchboardService implements SwitchboardBackend {
   readonly config: SwitchboardRowConfig;
   readonly store: StateStore;
@@ -140,17 +121,19 @@ export class SwitchboardService implements SwitchboardBackend {
   private logs: LogEntry[] = [];
   private persisted: { autoStart: boolean; presets: Preset[]; recentTargets: RecentTarget[] };
   private listenersCache: {
-    listeners: ScannedListener[];
-    source: string;
-    scannedAt: number;
-    error: string | null;
-    scanning: Promise<void> | null;
-  } = { listeners: [], source: "", scannedAt: 0, error: null, scanning: null };
-  private health: { state: HealthState; checkedAt: number; targetKey: string; checking: boolean } =
-    { state: "unknown", checkedAt: 0, targetKey: "", checking: false };
+    front: string;
+    result: Promise<ScanResult>;
+    completedAt: number | null;
+  } | null = null;
+  private health: { state: HealthState; checkedAt: number; targetKey: string } = {
+    state: "unknown",
+    checkedAt: 0,
+    targetKey: "",
+  };
   private closed = false;
   private startRetryTimer: ReturnType<typeof setTimeout> | null = null;
-  private startRetriesLeft = 0;
+  private startGeneration = 0;
+  private probeController: AbortController | null = null;
   private startupRetrying = false;
   private warningCode: string | null = null;
 
@@ -165,15 +148,13 @@ export class SwitchboardService implements SwitchboardBackend {
     this.store = new StateStore(statePath || defaultStatePath(this.config, profileName));
     this.persisted = {
       autoStart: defaults.autoStart,
-      presets: [],
+      presets: DEFAULT_PRESETS.map((p) => ({ ...p })),
       recentTargets: [],
     };
     this.proxy = new SwitchboardProxy({
-      connectTimeoutMs:
-        Number(this.config.connectTimeoutMs) > 0 ? Number(this.config.connectTimeoutMs) : 4000,
+      connectTimeoutMs: Number(this.config.connectTimeoutMs),
       onLog: (level, message) => this.addLog(level, message),
     });
-    this.persisted.presets = DEFAULT_PRESETS.map((p) => ({ ...p }));
   }
 
   addLog(level: string, message: string): void {
@@ -186,10 +167,9 @@ export class SwitchboardService implements SwitchboardBackend {
    * A failed bind is recorded in `lastError` and surfaced in the UI — it never throws out of plugin activation.
    */
   async init(): Promise<StatusSnapshot> {
-    const loaded = await this.store.load({
-      front: this.rowDefaults.front,
-      target: this.rowDefaults.target,
-    });
+    const generation = this.startGeneration;
+    const loaded = await this.store.load(this.rowDefaults);
+    if (this.closed) return this.getStatus({ probe: false });
     this.storageWarning = loaded.warning;
     if (loaded.warning) this.addLog("warn", loaded.warning);
     const s = loaded.state;
@@ -205,11 +185,10 @@ export class SwitchboardService implements SwitchboardBackend {
     this.proxy.requestedPort = front.port;
     this.proxy.targetHost = s.target?.host ?? this.rowDefaults.target.host;
     this.proxy.targetPort = s.target?.port ?? this.rowDefaults.target.port;
-    assertNoSelfLoop(this.proxy.requestedPort, this.proxy.targetPort);
 
-    if (s.autoStart) {
-      await this.startWithRetry(true);
-    } else {
+    if (s.autoStart && generation === this.startGeneration) {
+      await this.start();
+    } else if (!s.autoStart) {
       this.addLog("info", "Auto-start is off; front door is currently stopped.");
     }
     this.triggerHealthProbe(true);
@@ -246,47 +225,43 @@ export class SwitchboardService implements SwitchboardBackend {
   triggerHealthProbe(force = false): void {
     const host = this.proxy.targetHost;
     const port = this.proxy.targetPort;
-    const key = `${host}:${port}`;
-    const now = Date.now();
-    if (this.health.checking) return;
-    if (!force && this.health.targetKey === key && now - this.health.checkedAt < 3000) return;
-    if (this.health.targetKey !== key) {
-      this.health = { state: "unknown", checkedAt: 0, targetKey: key, checking: true };
+    if (this.closed || this.proxy.requestedPort === port) return;
+    const key = formatEndpoint(host, port);
+    if (this.health.targetKey === key) {
+      if (this.probeController || (!force && Date.now() - this.health.checkedAt < 3000)) return;
     } else {
-      this.health.checking = true;
+      this.probeController?.abort();
+      this.health = { state: "unknown", checkedAt: 0, targetKey: key };
     }
-    void probeTcp(host, port, 800)
-      .then((ok) => {
-        if (this.closed) return;
-        if (`${this.proxy.targetHost}:${this.proxy.targetPort}` !== key) return;
-        this.health = {
-          state: ok ? "reachable" : "unreachable",
-          checkedAt: Date.now(),
-          targetKey: key,
-          checking: false,
-        };
-      })
-      .catch(() => {
-        this.health.checking = false;
-      });
+    const controller = new AbortController();
+    this.probeController = controller;
+    void probeTcp(host, port, 800, controller.signal).then((ok) => {
+      if (controller.signal.aborted) return;
+      this.probeController = null;
+      this.health = {
+        state: ok ? "reachable" : "unreachable",
+        checkedAt: Date.now(),
+        targetKey: key,
+      };
+    });
   }
 
-  /** Full JSON status shared by UI polling and agent `status` action. */
+  /** Full JSON status for the panel. */
   getStatus(options: { probe?: boolean } = {}): StatusSnapshot {
     const { probe = true } = options;
     if (probe) this.triggerHealthProbe(false);
     const snap = this.proxy.snapshot();
-    const healthFresh = this.health.targetKey === `${snap.targetHost}:${snap.targetPort}`;
+    const healthFresh = this.health.targetKey === snap.targetEndpoint;
     return {
       running: snap.running,
       front: {
         host: snap.requestedHost,
         port: snap.listenPort,
         configuredPort: snap.requestedPort,
-        boundHost: snap.listenHost,
+        boundHost: snap.boundHost,
         boundPort: snap.boundPort,
         endpoint: snap.listenEndpoint,
-        url: `http://${formatUrlHost(snap.listenHost)}:${snap.listenPort}/`,
+        url: frontBrowserUrl(snap.listenHost, snap.listenPort),
       },
       target: {
         host: snap.targetHost,
@@ -320,11 +295,9 @@ export class SwitchboardService implements SwitchboardBackend {
   /** Switch target for new connections and persist. */
   async switchTarget(targetInput: unknown): Promise<StatusSnapshot> {
     const next = parseEndpoint(targetInput);
-    assertNoSelfLoop(this.proxy.requestedPort, next.port);
-    assertNoSelfLoop(this.proxy.boundPort, next.port);
-    const prev = `${this.proxy.targetHost}:${this.proxy.targetPort}`;
     this.proxy.setTarget(next.host, next.port);
-    // Listener bind errors belong to listener lifecycle; switching target must not erase them.
+    // A corrected target resolves a configuration loop, but not a listener bind failure.
+    if (this.lastError?.code === "SELF_LOOP") this.lastError = null;
 
     const now = Date.now();
     this.persisted.recentTargets = [
@@ -334,97 +307,53 @@ export class SwitchboardService implements SwitchboardBackend {
       ),
     ].slice(0, 8);
 
-    if (prev !== `${next.host}:${next.port}`) {
-      await this.persistSnapshot();
-    }
-    this.health = {
-      state: "unknown",
-      checkedAt: 0,
-      targetKey: `${next.host}:${next.port}`,
-      checking: false,
-    };
     this.triggerHealthProbe(true);
+    // Even a repeated selection updates recents and can retry a failed write.
+    await this.persistSnapshot();
     return this.getStatus({ probe: false });
   }
 
   async start(): Promise<StatusSnapshot> {
-    return this.startWithRetry(true);
-  }
-
-  /**
-   * Start the front door; when another (previous) instance is still releasing the port during
-   * profile recomposition / HMR (EADDRINUSE), retry in the background for a bounded window instead
-   * of staying permanently stopped after the old listener closes.
-   */
-  private async startWithRetry(allowAutoRetry: boolean): Promise<StatusSnapshot> {
     this.clearStartRetry();
-    try {
-      await this.proxy.start();
-      this.lastError = null;
-    } catch (err) {
-      const e = normalizeError(err);
-      this.lastError = { code: e.code, message: e.message, details: e.details };
-      this.addLog("error", `Front door start failed: ${e.message}`);
-      if (allowAutoRetry && e.code === "EADDRINUSE") {
-        this.scheduleStartRetry();
-      }
-    }
+    await this.tryStart(this.startGeneration, 20);
     return this.getStatus({ probe: false });
   }
 
-  private scheduleStartRetry(): void {
-    if (this.closed) return;
-    if (this.startRetriesLeft <= 0) {
-      this.startRetriesLeft = 20; // ~12 seconds total budget
-      this.startupRetrying = true;
-    }
-    if (this.startRetryTimer) return;
-    this.startRetryTimer = setTimeout(() => {
-      this.startRetryTimer = null;
-      if (this.closed) return;
-      if (this.proxy.running) {
-        this.startupRetrying = false;
-        this.startRetriesLeft = 0;
-        this.lastError = null;
-        return;
+  /** Retry transient port conflicts during profile reload for at most 20 more attempts. */
+  private async tryStart(generation: number, retriesLeft: number): Promise<void> {
+    if (this.closed || generation !== this.startGeneration) return;
+    try {
+      const snap = await this.proxy.start();
+      if (generation !== this.startGeneration) return;
+      if (this.startupRetrying) {
+        this.addLog("info", `Front door recovered automatically on ${snap.listenEndpoint}.`);
       }
-      this.startRetriesLeft -= 1;
-      this.proxy
-        .start()
-        .then(() => {
-          if (this.closed) return;
-          this.lastError = null;
-          this.startRetriesLeft = 0;
-          this.startupRetrying = false;
-          this.addLog(
-            "info",
-            `Front door recovered automatically on ${this.proxy.snapshot().listenEndpoint}.`,
-          );
-        })
-        .catch((err: unknown) => {
-          if (this.closed) return;
-          const e = normalizeError(err);
-          this.lastError = { code: e.code, message: e.message, details: e.details };
-          if (e.code === "EADDRINUSE" && this.startRetriesLeft > 0) {
-            this.scheduleStartRetry();
-          } else {
-            this.startupRetrying = false;
-            this.addLog(
-              "warn",
-              `Front door auto-retry stopped after repeated bind failures on ${this.proxy.requestedPort}.`,
-            );
-          }
-        });
-    }, 600);
-    this.startRetryTimer.unref?.();
+      this.lastError = null;
+      this.startupRetrying = false;
+    } catch (err) {
+      // A stop, address change or unload can arrive while listen() is pending.
+      if (generation !== this.startGeneration) return;
+      const e = toSwitchboardError(err);
+      this.lastError = { code: e.code, message: e.message, details: e.details };
+      if (!this.startupRetrying) this.addLog("error", `Front door start failed: ${e.message}`);
+      if (e.code === "EADDRINUSE" && retriesLeft > 0) {
+        this.startupRetrying = true;
+        this.startRetryTimer = setTimeout(() => {
+          this.startRetryTimer = null;
+          void this.tryStart(generation, retriesLeft - 1);
+        }, 600);
+        this.startRetryTimer.unref?.();
+      } else if (this.startupRetrying) {
+        this.startupRetrying = false;
+        this.addLog("warn", `Front door auto-retry stopped: ${e.message}`);
+      }
+    }
   }
 
   private clearStartRetry(): void {
-    if (this.startRetryTimer) {
-      clearTimeout(this.startRetryTimer);
-      this.startRetryTimer = null;
-    }
-    this.startRetriesLeft = 0;
+    this.startGeneration++;
+    if (this.startRetryTimer) clearTimeout(this.startRetryTimer);
+    this.startRetryTimer = null;
     this.startupRetrying = false;
   }
 
@@ -437,12 +366,12 @@ export class SwitchboardService implements SwitchboardBackend {
 
   /** Move or save the front door host/port. On bind failure, old front door keeps running. */
   async setFront(input: { host?: string; port?: number | string }): Promise<StatusSnapshot> {
-    const host = normalizeHost(input?.host || this.proxy.requestedHost);
+    const host = normalizeHost(input?.host ?? this.proxy.requestedHost);
     const port = input?.port === undefined ? this.proxy.requestedPort : validatePort(input.port);
     assertNoSelfLoop(port, this.proxy.targetPort);
     await this.proxy.setFront({ host, port });
     this.clearStartRetry();
-    if (this.proxy.running) this.lastError = null;
+    this.lastError = null;
     await this.persistSnapshot();
     return this.getStatus({ probe: false });
   }
@@ -465,13 +394,21 @@ export class SwitchboardService implements SwitchboardBackend {
     if (!name) throw new SwitchboardError("INVALID_PRESET_NAME", "Preset name cannot be empty.");
     const ep = parseEndpoint(input?.target);
     assertNoSelfLoop(this.proxy.requestedPort, ep.port);
-    const existingIdx = this.persisted.presets.findIndex(
-      (p) => (input.id ? p.id === input.id : false) || (p.host === ep.host && p.port === ep.port),
+    assertNoSelfLoop(this.proxy.boundPort, ep.port);
+    const requestedId = typeof input.id === "string" ? input.id.trim().slice(0, 64) : "";
+    const byId = this.persisted.presets.findIndex((p) => p.id === requestedId);
+    const byTarget = this.persisted.presets.findIndex(
+      (p) => p.host === ep.host && p.port === ep.port,
     );
+    if (byId >= 0 && byTarget >= 0 && byId !== byTarget) {
+      throw new SwitchboardError("PRESET_CONFLICT", "Another preset already uses this target.");
+    }
+    const existingIdx = byId >= 0 ? byId : byTarget;
     const id =
       existingIdx >= 0
         ? this.persisted.presets[existingIdx].id
-        : `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        : requestedId ||
+          `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const entry: Preset = { id, name, host: ep.host, port: ep.port };
     if (existingIdx >= 0) {
       this.persisted.presets.splice(existingIdx, 1, entry);
@@ -496,41 +433,31 @@ export class SwitchboardService implements SwitchboardBackend {
 
   /** Scan local TCP listeners (cached for 1.2s unless forced; concurrent callers share one scan). */
   async listPorts(options: { force?: boolean } = {}): Promise<PortsResult> {
-    const force = Boolean(options?.force);
-    const now = Date.now();
+    const front =
+      this.proxy.boundHost && this.proxy.boundPort
+        ? formatEndpoint(this.proxy.boundHost, this.proxy.boundPort)
+        : "";
+    let cache = this.listenersCache;
+    // Never reuse a scan taken before a bind, move or stop, even if still in flight.
     if (
-      !force &&
-      this.listenersCache.scannedAt &&
-      now - this.listenersCache.scannedAt < 1200 &&
-      !this.listenersCache.scanning
+      !cache ||
+      cache.front !== front ||
+      (cache.completedAt !== null && (options.force || Date.now() - cache.completedAt >= 1200))
     ) {
-      return this._portsResponse();
+      cache = { front, result: scanListeners(), completedAt: null };
+      this.listenersCache = cache;
     }
-    if (this.listenersCache.scanning) {
-      await this.listenersCache.scanning;
-      return this._portsResponse();
+    let scan: ScanResult;
+    try {
+      scan = await cache.result;
+      cache.completedAt ??= scan.scannedAt;
+    } catch (err) {
+      if (this.listenersCache === cache) this.listenersCache = null;
+      throw err;
     }
-    this.listenersCache.scanning = scanListeners()
-      .then((result) => {
-        this.listenersCache.listeners = result.listeners;
-        this.listenersCache.source = result.source;
-        this.listenersCache.scannedAt = Date.now();
-        this.listenersCache.error = result.error;
-      })
-      .finally(() => {
-        this.listenersCache.scanning = null;
-      });
-    await this.listenersCache.scanning;
-    return this._portsResponse();
-  }
-
-  private _portsResponse(): PortsResult {
     const frontPort = this.proxy.boundPort ?? this.proxy.requestedPort;
-    const targetPort = this.proxy.targetPort;
-    const targetHost = this.proxy.targetHost;
-    const localTarget =
-      targetHost === "127.0.0.1" || targetHost === "localhost" || targetHost === "::1";
-    const items: ListenerInfo[] = this.listenersCache.listeners.slice(0, 300).map((l) => ({
+    const target = { host: this.proxy.targetHost, port: this.proxy.targetPort };
+    const items: ListenerInfo[] = scan.listeners.slice(0, 300).map((l) => ({
       host: l.host,
       connectHost: l.connectHost,
       port: l.port,
@@ -538,16 +465,16 @@ export class SwitchboardService implements SwitchboardBackend {
       process: l.process,
       hint: l.hint,
       isFrontDoor: l.port === frontPort,
-      isTarget: l.port === targetPort && (localTarget || l.connectHost === targetHost),
-      loopbackOnly: isLoopback(l.host),
+      isTarget: sameEndpoint({ host: l.connectHost, port: l.port }, target),
+      loopbackOnly: isLoopbackHost(l.host),
     }));
     return {
       items,
-      total: this.listenersCache.listeners.length,
-      truncated: this.listenersCache.listeners.length > items.length,
-      scannedAt: this.listenersCache.scannedAt,
-      source: this.listenersCache.source,
-      error: this.listenersCache.error || null,
+      total: scan.listeners.length,
+      truncated: scan.listeners.length > items.length,
+      scannedAt: scan.scannedAt,
+      source: scan.source,
+      error: scan.error,
     };
   }
 
@@ -560,6 +487,8 @@ export class SwitchboardService implements SwitchboardBackend {
   async dispose(): Promise<void> {
     this.closed = true;
     this.clearStartRetry();
+    this.probeController?.abort();
     await this.proxy.dispose();
+    await this.store.flush();
   }
 }

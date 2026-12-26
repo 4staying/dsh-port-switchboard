@@ -5,6 +5,19 @@ import type { SwitchboardTransport } from "../adapters/transport.ts";
 import { RPC_CHANNEL, SwitchboardError } from "../protocol/index.ts";
 import type { SwitchboardRpcMethod } from "../protocol/types.ts";
 
+/** Release the panel even if a disconnected host never settles its RPC promise. */
+function awaitRpc<T>(response: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return response;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+    Promise.resolve(response)
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
 export function createDshTransport(readConnection: () => any): SwitchboardTransport {
   return {
     async call<T>(
@@ -18,14 +31,23 @@ export function createDshTransport(readConnection: () => any): SwitchboardTransp
       }
       let result: any;
       try {
-        result = await connection.rpc.call(RPC_CHANNEL, method, payload ?? {}, signal);
+        signal?.throwIfAborted();
+        result = await awaitRpc(
+          connection.rpc.call(RPC_CHANNEL, method, payload ?? {}, signal),
+          signal,
+        );
       } catch (err) {
+        if (signal?.aborted) throw signal.reason;
         throw new SwitchboardError(
           "TRANSPORT_ERROR",
           err instanceof Error ? err.message : String(err),
         );
       }
-      if (!result || typeof result !== "object" || !("ok" in result)) {
+      if (
+        !result ||
+        typeof result.ok !== "boolean" ||
+        (result.ok && (!result.value || typeof result.value !== "object"))
+      ) {
         throw new SwitchboardError("TRANSPORT_ERROR", "Malformed RPC response envelope.");
       }
       if (!result.ok) {

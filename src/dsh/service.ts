@@ -27,9 +27,14 @@ export async function apply(
 
   // Register cleanup before init so a partially initialized listener still closes on unload.
   // Cordis runs the outer callback immediately and uses its return value as the disposer.
-  ctx.effect(() => {
-    return () => service.dispose();
-  }, "dsh-port-switchboard: tcp lifecycle");
+  let disposed = false;
+  ctx.effect(
+    () => () => {
+      disposed = true;
+      return service.dispose();
+    },
+    "dsh-port-switchboard: tcp lifecycle",
+  );
 
   if (typeof ctx.provide === "function") {
     const provide = ctx.provide.bind(ctx);
@@ -43,6 +48,8 @@ export async function apply(
       `dsh-port-switchboard: initialization warning: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
+
+  if (disposed) return;
 
   // Bind RPC registration inside an injected child context so unload removes the route cleanly.
   // Deliberately no `tools` injection: routing is controlled from the left-sidebar panel only.

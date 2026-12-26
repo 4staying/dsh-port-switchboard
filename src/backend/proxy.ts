@@ -1,7 +1,7 @@
-import { SwitchboardError } from "../protocol/errors.ts";
 /** Raw TCP front-door forwarding engine built only on node:net. */
 
 import net from "node:net";
+import { SwitchboardError } from "../protocol/errors.ts";
 import type { SessionInfo } from "../protocol/types.ts";
 import {
   DEFAULT_FRONT_HOST,
@@ -16,10 +16,6 @@ import {
 } from "../protocol/endpoints.ts";
 
 const MAX_TRACKED_SESSIONS_SNAPSHOT = 500;
-
-interface SessionRecord extends SessionInfo {
-  recorded: boolean;
-}
 
 interface BoundServer {
   server: net.Server;
@@ -93,8 +89,14 @@ export function describeBindError(
 }
 
 /** Probe whether a TCP endpoint accepts connections, without ever throwing. */
-export function probeTcp(host: string, port: number, timeoutMs = 800): Promise<boolean> {
+export function probeTcp(
+  host: string,
+  port: number,
+  timeoutMs = 800,
+  signal?: AbortSignal,
+): Promise<boolean> {
   return new Promise((resolve) => {
+    if (signal?.aborted) return resolve(false);
     let settled = false;
     let socket: net.Socket | undefined;
     const finish = (value: boolean): void => {
@@ -108,7 +110,7 @@ export function probeTcp(host: string, port: number, timeoutMs = 800): Promise<b
       resolve(value);
     };
     try {
-      socket = net.createConnection({ host: connectHost(host), port });
+      socket = net.createConnection({ host: connectHost(host), port, signal });
       socket.setTimeout(timeoutMs);
       socket.once("connect", () => finish(true));
       socket.once("timeout", () => finish(false));
@@ -154,20 +156,23 @@ export class SwitchboardProxy {
   targetPort = DEFAULT_TARGET_PORT;
   startedAt: number | null = null;
 
-  private sessions = new Map<number, SessionRecord>();
+  private sessions = new Map<number, SessionInfo>();
   private clientSockets = new Set<net.Socket>();
   private upstreamSockets = new Set<net.Socket>();
   private retiredServers = new Set<net.Server>();
   private nextSessionId = 0;
   private acceptedTotal = 0;
   private failedTotal = 0;
-  private closedBytesUp = 0;
-  private closedBytesDown = 0;
+  private bytesUp = 0;
+  private bytesDown = 0;
   private disposed = false;
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor({ connectTimeoutMs = 4000, onLog = () => {} }: ProxyOptions = {}) {
-    this.connectTimeoutMs = connectTimeoutMs;
+    this.connectTimeoutMs =
+      Number.isFinite(connectTimeoutMs) && connectTimeoutMs > 0 && connectTimeoutMs <= 2_147_483_647
+        ? connectTimeoutMs
+        : 4000;
     this._onLog = onLog;
   }
 
@@ -308,7 +313,12 @@ export class SwitchboardProxy {
         );
         return this.snapshot();
       }
-      if (host === this.boundHost && port === this.boundPort) return this.snapshot();
+      if (port === this.boundPort && (host === this.requestedHost || host === this.boundHost)) {
+        // Saving the current hostname or its resolved address must not rebind a busy port.
+        this.requestedHost = host;
+        this.requestedPort = port;
+        return this.snapshot();
+      }
 
       const previousEndpoint = formatEndpoint(this.boundHost ?? host, this.boundPort ?? port);
       let bound: BoundServer;
@@ -374,29 +384,16 @@ export class SwitchboardProxy {
     }
     this.clientSockets.clear();
     this.upstreamSockets.clear();
-    for (const s of this.sessions.values()) {
-      this._recordSessionClose(s);
-    }
     this.sessions.clear();
-  }
-
-  private _recordSessionClose(record: SessionRecord): void {
-    if (record.recorded) return;
-    record.recorded = true;
-    this.sessions.delete(record.id);
-    this.closedBytesUp += record.bytesUp;
-    this.closedBytesDown += record.bytesDown;
   }
 
   /** Handle one accepted client connection. */
   private _onClient(client: net.Socket): void {
-    client.on("error", () => {});
     if (this.disposed) {
       client.destroy();
       return;
     }
     client.setNoDelay(true);
-    this.clientSockets.add(client);
 
     const peerHost = client.remoteAddress || "unknown";
     const clientLabel = formatEndpoint(peerHost, client.remotePort || 0);
@@ -417,83 +414,52 @@ export class SwitchboardProxy {
       client.destroy();
       return;
     }
+    this.clientSockets.add(client);
     this.upstreamSockets.add(upstream);
     upstream.setNoDelay(true);
     upstream.setTimeout(this.connectTimeoutMs);
 
-    let established = false;
-    let finalized = false;
-    let session: SessionRecord | null = null;
-
-    const finalize = (): void => {
-      if (finalized) return;
-      finalized = true;
-      this.clientSockets.delete(client);
-      this.upstreamSockets.delete(upstream);
-    };
-
-    const failBeforeConnect = (
-      err: { code?: string; message?: string } | null | undefined,
-    ): void => {
-      if (established || finalized) return;
+    let session: SessionInfo | undefined;
+    const failBeforeConnect = (err: NodeJS.ErrnoException): void => {
+      if (session || client.destroyed) return;
       this.failedTotal += 1;
       this._onLog(
         "warn",
-        `Connection from ${clientLabel} could not reach ${targetLabel}: ${err?.code || err?.message || "connect failed"}.`,
+        `Connection from ${clientLabel} could not reach ${targetLabel}: ${err.code || err.message}.`,
       );
-      finalize();
-      try {
-        client.destroy();
-      } catch {
-        /* ignore */
-      }
-      try {
-        upstream.destroy();
-      } catch {
-        /* ignore */
-      }
+      client.destroy();
+      upstream.destroy();
     };
 
-    // Every socket gets an error listener immediately so an abort can never crash the DSH Host process.
-    client.on("error", () => {
-      finalize();
-      if (!upstream.destroyed) upstream.destroy();
-    });
+    client.on("error", () => upstream.destroy());
     upstream.on("error", (err: NodeJS.ErrnoException) => {
-      if (!established) failBeforeConnect(err);
-      else {
-        finalize();
-        if (!client.destroyed) client.destroy();
-      }
+      if (session) client.destroy();
+      else failBeforeConnect(err);
     });
-    // Clean 'close' fires only after both directions have ended and flushed (or destroy()).
+    upstream.once("timeout", () => failBeforeConnect(new Error("ETIMEDOUT")));
+
+    // Each socket remains tracked until its own close. The other side may still be
+    // flushing a half-closed stream and must remain reachable by stop()/dispose().
     client.once("close", () => {
-      if (established) {
-        if (session) this._recordSessionClose(session);
-        finalize();
-        if (!upstream.destroyed && !upstream.writableEnded) upstream.destroy();
-      } else {
-        finalize();
-        if (!upstream.destroyed) upstream.destroy();
-      }
+      this.clientSockets.delete(client);
+      if (session) this.sessions.delete(session.id);
+      if (!upstream.writableEnded) upstream.destroy();
     });
     upstream.once("close", () => {
-      if (!established) finalize();
-      else {
-        if (session) this._recordSessionClose(session);
-        finalize();
-        // Only destroy client if it has not already finished its writable side (avoid truncating final bytes).
-        if (!client.destroyed && !client.writableEnded) client.end();
-      }
+      this.upstreamSockets.delete(upstream);
+      if (!session) client.destroy();
+      else if (!client.destroyed && !client.writableEnded) client.end();
     });
 
     upstream.once("connect", () => {
-      if (finalized) return;
-      established = true;
-      upstream.setTimeout(0); // No idle timeout on established connections (WebSocket/Jupyter stay alive).
+      if (client.destroyed || this.disposed) {
+        upstream.destroy();
+        return;
+      }
+      upstream.setTimeout(0); // No idle timeout on established connections.
       this.acceptedTotal += 1;
       const id = ++this.nextSessionId;
-      session = {
+      const record = {
         id,
         client: clientLabel,
         listenPort: client.localPort ?? this.boundPort ?? this.requestedPort,
@@ -503,52 +469,44 @@ export class SwitchboardProxy {
         openedAt: Date.now(),
         bytesUp: 0,
         bytesDown: 0,
-        recorded: false,
       };
-      this.sessions.set(id, session);
+      session = record;
+      this.sessions.set(id, record);
 
       client.on("data", (chunk: Buffer) => {
-        if (session) session.bytesUp += chunk.length;
+        record.bytesUp += chunk.length;
+        this.bytesUp += chunk.length;
       });
       upstream.on("data", (chunk: Buffer) => {
-        if (session) session.bytesDown += chunk.length;
+        record.bytesDown += chunk.length;
+        this.bytesDown += chunk.length;
       });
 
       // Propagate half-closes in both directions (HTTP/1.0, raw TCP shutdown).
       client.pipe(upstream);
       upstream.pipe(client);
     });
-
-    upstream.on("timeout", () => {
-      if (!established) {
-        failBeforeConnect({ code: "ETIMEDOUT", message: "Connect timed out" });
-      }
-    });
   }
 
-  /** Plain-JSON status snapshot safe to send over RPC or return from tools. */
+  /** Plain-JSON status snapshot safe to send over RPC. */
   snapshot(): ProxySnapshot {
     const listenHost = this.boundHost ?? this.requestedHost;
     const listenPort = this.boundPort ?? this.requestedPort;
-    const sessions = [...this.sessions.values()]
-      .sort((a, b) => a.id - b.id)
-      .slice(0, MAX_TRACKED_SESSIONS_SNAPSHOT)
-      .map((s): SessionInfo => ({
-        id: s.id,
-        client: s.client,
-        listenPort: s.listenPort,
-        target: s.target,
-        targetHost: s.targetHost,
-        targetPort: s.targetPort,
-        openedAt: s.openedAt,
-        bytesUp: s.bytesUp,
-        bytesDown: s.bytesDown,
-      }));
-    let bytesUp = this.closedBytesUp;
-    let bytesDown = this.closedBytesDown;
-    for (const s of this.sessions.values()) {
-      bytesUp += s.bytesUp;
-      bytesDown += s.bytesDown;
+    // Monotonic IDs are inserted in order. Only copy the visible prefix.
+    const sessions: SessionInfo[] = [];
+    for (const session of this.sessions.values()) {
+      sessions.push({
+        id: session.id,
+        client: session.client,
+        listenPort: session.listenPort,
+        target: session.target,
+        targetHost: session.targetHost,
+        targetPort: session.targetPort,
+        openedAt: session.openedAt,
+        bytesUp: session.bytesUp,
+        bytesDown: session.bytesDown,
+      });
+      if (sessions.length === MAX_TRACKED_SESSIONS_SNAPSHOT) break;
     }
     return {
       running: this.running,
@@ -567,8 +525,8 @@ export class SwitchboardProxy {
       pendingConnections: Math.max(0, this.clientSockets.size - this.sessions.size),
       acceptedTotal: this.acceptedTotal,
       failedTotal: this.failedTotal,
-      bytesUp,
-      bytesDown,
+      bytesUp: this.bytesUp,
+      bytesDown: this.bytesDown,
       sessions,
     };
   }

@@ -32,19 +32,31 @@ export function normalizeHost(host: unknown): string {
     );
   }
   let value = host.trim();
-  if (value.startsWith("[") && value.endsWith("]")) value = value.slice(1, -1);
+  if (value.startsWith("[") && value.endsWith("]") && value.includes(":")) {
+    value = value.slice(1, -1);
+  }
   if (!value) throw new SwitchboardError("INVALID_HOST", "Host cannot be empty.");
-  if (value.length > 253 || /\s/.test(value) || value.includes("/") || value.includes("://")) {
+  if (value.length > 253 || /[\s\x00-\x1f\x7f/\\?#@\[\]]/.test(value)) {
     throw new SwitchboardError(
       "INVALID_HOST",
       `Host must be a hostname or IP address, got ${JSON.stringify(host)}.`,
       { host },
     );
   }
+  if (value.includes(":")) {
+    // URL validates IPv6 literals without a Node dependency. A link-local zone
+    // is valid for a socket address but cannot be part of a URL literal.
+    const address = value.replace(/%[\w.-]+$/, "");
+    try {
+      new URL(`http://[${address}]/`);
+    } catch {
+      throw new SwitchboardError("INVALID_HOST", "Invalid IPv6 address.", { host });
+    }
+  }
   return value;
 }
 
-export function connectHost(host: string): string {
+export function connectHost(host: unknown): string {
   const value = normalizeHost(host);
   if (value === "0.0.0.0" || value === "*") return "127.0.0.1";
   if (value === "::") return "::1";
@@ -57,13 +69,24 @@ export function formatEndpoint(host: string, port: number): string {
   return host.includes(":") && !host.startsWith("[") ? `[${host}]:${port}` : `${host}:${port}`;
 }
 
+export function frontBrowserUrl(host: string, port: number): string {
+  return `http://${formatEndpoint(connectHost(host), port)}/`;
+}
+
 export function isLoopbackHost(host: string): boolean {
   const h = host.trim().toLowerCase();
-  return h === "localhost" || h === "::1" || h.startsWith("127.");
+  if (h === "localhost" || h === "::1" || h === "[::1]") return true;
+  const parts = h.split(".");
+  return (
+    parts.length === 4 &&
+    parts[0] === "127" &&
+    parts.slice(1).every((octet) => /^(0|[1-9]\d{0,2})$/.test(octet) && Number(octet) <= 255)
+  );
 }
 
 export function canonicalHost(host: string): string {
-  return isLoopbackHost(host) ? "127.0.0.1" : host.trim().toLowerCase();
+  const h = host.trim().toLowerCase();
+  return h === "localhost" ? "127.0.0.1" : h;
 }
 
 export function sameEndpoint(a: Endpoint, b: Endpoint): boolean {
@@ -78,7 +101,7 @@ export function parseEndpoint(input: unknown, defaultHost = DEFAULT_TARGET_HOST)
     const obj = input as Record<string, unknown>;
     if (obj.host !== undefined || obj.port !== undefined) {
       return {
-        host: connectHost(typeof obj.host === "string" && obj.host.trim() ? obj.host : defaultHost),
+        host: connectHost(obj.host === undefined ? defaultHost : obj.host),
         port: validatePort(obj.port),
       };
     }
@@ -108,14 +131,18 @@ export function parseEndpoint(input: unknown, defaultHost = DEFAULT_TARGET_HOST)
         },
       );
     }
-    if (!url.port) {
+    // URL strips an explicit scheme-default port (e.g. :80 or :443).
+    // Only inspect the authority, never a password, path, query or fragment.
+    const authority = text.slice(text.indexOf("://") + 3).split(/[/?#\\]/, 1)[0];
+    const port = url.port || /:(\d+)$/.exec(authority)?.[1];
+    if (!port) {
       throw new SwitchboardError(
         "INVALID_ENDPOINT",
         "Include an explicit port in the target URL (for example http://127.0.0.1:3000).",
         { input: text },
       );
     }
-    return { host: connectHost(url.hostname), port: validatePort(Number(url.port)) };
+    return { host: connectHost(url.hostname), port: validatePort(port) };
   }
 
   if (/^\d+$/.test(text)) {
@@ -126,7 +153,7 @@ export function parseEndpoint(input: unknown, defaultHost = DEFAULT_TARGET_HOST)
   let portText: string;
   if (text.startsWith("[")) {
     const end = text.indexOf("]");
-    if (end === -1 || text[end + 1] !== ":") {
+    if (end === -1 || text[end + 1] !== ":" || !text.slice(1, end).includes(":")) {
       throw new SwitchboardError(
         "INVALID_ENDPOINT",
         "Use [IPv6]:PORT syntax for IPv6 targets, e.g. [::1]:8888.",

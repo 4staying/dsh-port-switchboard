@@ -71,11 +71,16 @@ export function createWireServerHandler(service: SwitchboardBackend): WireServer
               asRecord(payload) as { host?: string; port?: number | string },
             ),
           };
-        case "setAutoStart":
+        case "setAutoStart": {
+          const { enabled } = asRecord(payload);
+          if (typeof enabled !== "boolean") {
+            return failure("INVALID_AUTO_START", "Auto-start must be a boolean.");
+          }
           return {
             ok: true,
-            value: await service.setAutoStart(Boolean(asRecord(payload).enabled)),
+            value: await service.setAutoStart(enabled),
           };
+        }
         case "savePreset":
           return {
             ok: true,

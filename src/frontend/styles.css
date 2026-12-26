@@ -280,7 +280,8 @@
 }
 .psb-tag-success {
   background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, transparent);
-  color: var(--dsw-alias-state-success-primary);
+  color: var(--dsw-alias-label-primary);
+  border-left: 3px solid var(--dsw-alias-state-success-primary);
 }
 .psb-tag-info {
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
@@ -869,6 +870,20 @@
   }
 }
 @container (max-width: 640px) {
+  .psb-node-label > span,
+  .psb-port-row,
+  .psb-switch-row {
+    flex-wrap: wrap;
+  }
+  .psb-switch-row .psb-input-wrap {
+    flex-basis: 120px;
+  }
+  .psb-chip-btn {
+    min-width: 0;
+  }
+  .psb-stat-value {
+    overflow-wrap: anywhere;
+  }
 }
 
 .psb-note {

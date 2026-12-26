@@ -1,5 +1,5 @@
 import * as React from "react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { formatEndpoint, isLoopbackHost, sameEndpoint } from "../protocol/endpoints.ts";
 import type {
   Preset,
@@ -7,16 +7,10 @@ import type {
   StatusSnapshot,
   SwitchboardClientApi,
 } from "../protocol/types.ts";
+import { ListeningPorts } from "./ListeningPorts.tsx";
 import { writeClipboard } from "./clipboard.ts";
-import {
-  describeError,
-  formatBytes,
-  formatClock,
-  formatDuration,
-  frontBrowserUrl,
-  hintKey,
-} from "./format.ts";
-import { IconChevron, IconCopy, IconEdit, IconExternal, IconRefresh, IconX } from "./icons.tsx";
+import { describeError, formatBytes, formatClock, formatDuration } from "./format.ts";
+import { IconChevron, IconCopy, IconEdit, IconExternal, IconX } from "./icons.tsx";
 import type { Translator } from "./i18n.ts";
 import css from "./styles.css";
 
@@ -96,7 +90,6 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
   const [ports, setPorts] = useState<PortsResult | null>(null);
   const [portsError, setPortsError] = useState<string | null>(null);
   const [portsLoading, setPortsLoading] = useState(false);
-  const [filter, setFilter] = useState("");
   const [targetDraft, setTargetDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
@@ -107,24 +100,19 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
   const [presetName, setPresetName] = useState("");
   const [frontHostDraft, setFrontHostDraft] = useState("");
   const [frontPortDraft, setFrontPortDraft] = useState("");
-  const [frontTouched, setFrontTouched] = useState(false);
 
   const frontPortRef = useRef<HTMLInputElement>(null);
   const frontEditBtnRef = useRef<HTMLButtonElement>(null);
   const presetBtnRef = useRef<HTMLButtonElement>(null);
   const mountedRef = useRef(true);
   const busyRef = useRef(false);
-  const lastMutationDoneAtRef = useRef(0);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const statusRef = useRef<StatusSnapshot | null>(null);
-  const portsLoadingRef = useRef(false);
-  const statusSeqRef = useRef(0);
-  const lastAppliedSeqRef = useRef(0);
-
-  const isPanelActive = isActive ?? (() => true);
-
-  statusRef.current = status;
-  portsLoadingRef.current = portsLoading;
+  const statusRequest = useRef<AbortController | null>(null);
+  const portsRequest = useRef<AbortController | null>(null);
+  const mutationRequest = useRef<AbortController | null>(null);
+  const translator = useRef(t);
+  translator.current = t;
 
   const showToast = useCallback((next: Toast, durationMs = 3600): void => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -135,26 +123,18 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
     }, timeout);
   }, []);
 
-  const applyStatusIfFresh = useCallback((seq: number, next: StatusSnapshot): void => {
-    if (seq < lastAppliedSeqRef.current) return;
-    lastAppliedSeqRef.current = seq;
-    setStatus(next);
-    setStatusError(null);
-  }, []);
-
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      statusRequest.current?.abort();
+      portsRequest.current?.abort();
+      mutationRequest.current?.abort();
+      statusRequest.current = null;
+      portsRequest.current = null;
     };
   }, []);
-
-  useEffect(() => {
-    if (!status || frontTouched || frontEditorOpen) return;
-    setFrontHostDraft(status.front.host);
-    setFrontPortDraft(String(status.front.configuredPort));
-  }, [status, frontTouched, frontEditorOpen]);
 
   useEffect(() => {
     if (!frontEditorOpen) return undefined;
@@ -165,82 +145,78 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
     return () => clearTimeout(timer);
   }, [frontEditorOpen]);
 
-  useEffect(() => {
-    let disposed = false;
-    let inFlight = false;
-    const tick = async (force = false): Promise<void> => {
-      if (disposed || inFlight || document.hidden || !isPanelActive()) return;
-      if (busyRef.current && !force) return;
-      inFlight = true;
-      const seq = ++statusSeqRef.current;
-      const startedAt = Date.now();
-      try {
-        const next = await client.status();
-        if (
-          !disposed &&
-          startedAt >= lastMutationDoneAtRef.current &&
-          (!busyRef.current || force)
-        ) {
-          applyStatusIfFresh(seq, next);
-        }
-      } catch (err) {
-        if (!disposed) setStatusError(describeError(err, t));
-      } finally {
-        inFlight = false;
-      }
-    };
-    void tick(true);
-    const timer = setInterval(() => {
-      void tick(false);
-    }, 1000);
-    const onVisibility = (): void => {
-      if (!document.hidden) void tick(true);
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    const unsubActive = subscribeActive?.(() => {
-      void tick(true);
-    });
-    return () => {
-      disposed = true;
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-      unsubActive?.();
-    };
-  }, [applyStatusIfFresh, client, isPanelActive, subscribeActive, t]);
-
   const loadPorts = useCallback(
     async (force = false): Promise<void> => {
-      if (portsLoadingRef.current) return;
-      portsLoadingRef.current = true;
+      if (portsRequest.current && !force) return;
+      portsRequest.current?.abort();
+      const request = new AbortController();
+      portsRequest.current = request;
       setPortsLoading(true);
       try {
-        const result = await client.ports(force);
-        if (!mountedRef.current) return;
+        const result = await client.ports(
+          force,
+          AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]),
+        );
+        if (request.signal.aborted) return;
         setPorts(result);
-        setPortsError(null);
+        setPortsError(result.error);
       } catch (err) {
-        if (mountedRef.current) setPortsError(describeError(err, t));
+        if (!request.signal.aborted) setPortsError(describeError(err, translator.current));
       } finally {
-        portsLoadingRef.current = false;
-        if (mountedRef.current) setPortsLoading(false);
+        if (portsRequest.current === request) {
+          portsRequest.current = null;
+          setPortsLoading(false);
+        }
       }
     },
-    [client, t],
+    [client],
   );
 
-  useEffect(() => {
-    void loadPorts(false);
-  }, [loadPorts]);
+  const applyStatus = useCallback(
+    (next: StatusSnapshot): void => {
+      const prev = statusRef.current;
+      statusRef.current = next;
+      setStatus(next);
+      setStatusError(null);
+      if (!next.lastError) setDismissedErrKey(null);
+      // Routing is derived from live status. Only listener changes require another OS scan.
+      if (!prev || prev.running !== next.running || prev.front.endpoint !== next.front.endpoint) {
+        void loadPorts(Boolean(prev));
+      }
+    },
+    [loadPorts],
+  );
 
-  const refreshStatusQuiet = useCallback(async (): Promise<void> => {
-    const seq = ++statusSeqRef.current;
+  const refreshStatus = useCallback(async (): Promise<void> => {
+    if (busyRef.current || statusRequest.current) return;
+    const request = new AbortController();
+    statusRequest.current = request;
     try {
-      const next = await client.status();
-      if (mountedRef.current) applyStatusIfFresh(seq, next);
-    } catch {
-      // Next interval retries.
+      const next = await client.status(
+        AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]),
+      );
+      if (!request.signal.aborted) applyStatus(next);
+    } catch (err) {
+      if (!request.signal.aborted) setStatusError(describeError(err, translator.current));
+    } finally {
+      if (statusRequest.current === request) statusRequest.current = null;
     }
-  }, [applyStatusIfFresh, client]);
+  }, [applyStatus, client]);
+
+  useEffect(() => {
+    const tick = (): void => {
+      if (!document.hidden && (!isActive || isActive())) void refreshStatus();
+    };
+    tick();
+    const timer = setInterval(tick, 1000);
+    document.addEventListener("visibilitychange", tick);
+    const unsubActive = subscribeActive?.(tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+      unsubActive?.();
+    };
+  }, [refreshStatus, isActive, subscribeActive]);
 
   const runMutation = useCallback(
     async (
@@ -257,7 +233,9 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
     ): Promise<StatusSnapshot | null> => {
       if (busyRef.current) return null;
       const prev = statusRef.current;
-      statusSeqRef.current += 1;
+      // A delayed poll (including an error) must never overwrite this operation.
+      statusRequest.current?.abort();
+      statusRequest.current = null;
       busyRef.current = true;
       setBusy(true);
       setFrontEditorError(null);
@@ -265,11 +243,12 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
       setToast(null);
 
       const controller = new AbortController();
+      mutationRequest.current = controller;
       const timer = setTimeout(() => controller.abort(), 12_000);
       try {
         const next = await fn(controller.signal);
         if (!mountedRef.current) return next;
-        applyStatusIfFresh(statusSeqRef.current, next);
+        applyStatus(next);
 
         const lastErr = opts?.checkLastError && next.lastError ? next.lastError : null;
         if (lastErr) {
@@ -284,38 +263,39 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
         } else {
           const feedback = opts?.formatResult?.(next, prev);
           if (next.warningCode === "PERSIST_FAILED") {
-            showToast({ kind: "error", text: feedback?.text ?? t("persistWarningBanner") }, 7000);
+            showToast(
+              {
+                kind: "error",
+                text: feedback?.kind === "error" ? feedback.text : t("persistWarningBanner"),
+              },
+              7000,
+            );
           } else if (feedback) {
             showToast({ kind: feedback.kind, text: feedback.text });
           }
           opts?.onSuccess?.(next);
         }
 
-        client
-          .ports(false)
-          .then((res) => {
-            if (mountedRef.current) setPorts(res);
-          })
-          .catch(() => {});
         return next;
       } catch (err) {
         if (mountedRef.current) {
           const msg = controller.signal.aborted ? t("errTimeout") : describeError(err, t);
           if (opts?.inlineTarget === "front") setFrontEditorError(msg);
           else showToast({ kind: "error", text: msg }, 6500);
-          void refreshStatusQuiet();
+          busyRef.current = false;
+          void refreshStatus();
         }
         return null;
       } finally {
         clearTimeout(timer);
+        mutationRequest.current = null;
         if (mountedRef.current) {
-          lastMutationDoneAtRef.current = Date.now();
           busyRef.current = false;
           setBusy(false);
         }
       }
     },
-    [applyStatusIfFresh, client, refreshStatusQuiet, showToast, t],
+    [applyStatus, refreshStatus, showToast, t],
   );
 
   const doSwitch = useCallback(
@@ -348,7 +328,6 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
   const closeFrontEditor = useCallback((restoreFocus = true): void => {
     setFrontEditorOpen(false);
     setFrontEditorError(null);
-    setFrontTouched(false);
     if (restoreFocus) focusEl(frontEditBtnRef.current);
   }, []);
 
@@ -357,22 +336,6 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
     setPresetName("");
     if (restoreFocus) focusEl(presetBtnRef.current);
   }, []);
-
-  const filteredListeners = useMemo(() => {
-    const list = ports?.items ?? [];
-    const q = filter.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter((l) => {
-      const hk = hintKey(l.hint);
-      const hintText = hk ? t(hk).toLowerCase() : "";
-      return (
-        String(l.port).includes(q) ||
-        l.process.toLowerCase().includes(q) ||
-        l.host.toLowerCase().includes(q) ||
-        hintText.includes(q)
-      );
-    });
-  }, [ports, filter, t]);
 
   const onCopy = async (text: string): Promise<void> => {
     const ok = await writeClipboard(text);
@@ -404,7 +367,7 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
       },
       {
         checkLastError: true,
-        inlineTarget: "front",
+        inlineTarget: frontEditorOpen ? "front" : "none",
         formatResult: (next, prev) => {
           if (next.warningCode === "PERSIST_FAILED") {
             return {
@@ -432,7 +395,6 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
           };
         },
         onSuccess: (next) => {
-          setFrontTouched(false);
           setFrontHostDraft(next.front.host);
           setFrontPortDraft(String(next.front.configuredPort));
           closeFrontEditor(true);
@@ -496,7 +458,7 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
       <span className="psb-tag psb-tag-neutral">{t("healthUnknown")}</span>
     );
 
-  const browserUrl = status ? frontBrowserUrl(status.front.host, status.front.port) : "";
+  const browserUrl = status?.front.url ?? "";
   const isDefaultFront = Boolean(
     status && status.front.host === "127.0.0.1" && status.front.configuredPort === 12480,
   );
@@ -581,7 +543,7 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
               <button
                 type="button"
                 className="psb-btn psb-btn-sm psb-btn-outline"
-                onClick={() => void refreshStatusQuiet()}
+                onClick={() => void refreshStatus()}
               >
                 {t("retry")}
               </button>
@@ -646,7 +608,7 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
             </div>
           </div>
         )}
-        {status && !isLoopbackHost(status.front.host) && (
+        {status && !isLoopbackHost(status.front.boundHost ?? status.front.host) && (
           <div className="psb-banner psb-banner-warn" role="status">
             <div className="psb-banner-text">{t("frontSecurityHint")}</div>
           </div>
@@ -693,7 +655,7 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
                   {status && !status.running && (
                     <span className="psb-tag psb-tag-outline">{t("stopped")}</span>
                   )}
-                  {status && !isLoopbackHost(status.front.host) && (
+                  {status && !isLoopbackHost(status.front.boundHost ?? status.front.host) && (
                     <span className="psb-tag psb-tag-warning">{t("nonLoopbackFrontTag")}</span>
                   )}
                   <span className="psb-tag psb-tag-info">
@@ -706,6 +668,7 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
               <div className="psb-node-actions">
                 <button
                   ref={frontEditBtnRef}
+                  disabled={busy || !status}
                   type="button"
                   className="psb-btn psb-btn-sm psb-btn-outline"
                   aria-expanded={frontEditorOpen}
@@ -715,8 +678,7 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
                       closeFrontEditor(true);
                     } else {
                       setFrontHostDraft(status?.front.host ?? "127.0.0.1");
-                      setFrontPortDraft(String(status?.front.configuredPort ?? 12480));
-                      setFrontTouched(false);
+                      setFrontPortDraft(String(status?.front.port ?? 12480));
                       setFrontEditorError(null);
                       setFrontEditorOpen(true);
                     }
@@ -828,7 +790,6 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
                       autoComplete="off"
                       onChange={(e) => {
                         setFrontHostDraft(e.target.value);
-                        setFrontTouched(true);
                         setFrontEditorError(null);
                       }}
                     />
@@ -848,7 +809,6 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
                       autoComplete="off"
                       onChange={(e) => {
                         setFrontPortDraft(e.target.value);
-                        setFrontTouched(true);
                         setFrontEditorError(null);
                       }}
                     />
@@ -1075,124 +1035,18 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
         </div>
 
         <div className="psb-body-grid">
-          <section className="psb-card" aria-label={t("localPorts")}>
-            <div className="psb-card-head">
-              <div className="psb-card-title-wrap">
-                <h2 className="psb-card-title">{t("localPorts")}</h2>
-                {ports && <span className="psb-tag psb-tag-neutral">{ports.total}</span>}
-              </div>
-              <div className="psb-card-actions">
-                <button
-                  type="button"
-                  className="psb-btn psb-btn-sm psb-btn-ghost"
-                  disabled={portsLoading}
-                  onClick={() => void loadPorts(true)}
-                  title={t("refresh")}
-                >
-                  <IconRefresh size={13} />
-                  {portsLoading ? t("scanning") : t("refresh")}
-                </button>
-              </div>
-            </div>
-            <p className="psb-card-desc">
-              {t("localPortsDesc")}
-              {ports?.scannedAt
-                ? ` · ${t("scannedAt", { time: formatClock(ports.scannedAt) })}`
-                : ""}
-            </p>
-            <div className="psb-input-wrap">
-              <input
-                className="psb-input"
-                value={filter}
-                placeholder={t("filterPlaceholder")}
-                aria-label={t("filterPlaceholder")}
-                onChange={(e) => setFilter(e.target.value)}
-              />
-              {filter && (
-                <button
-                  type="button"
-                  className="psb-icon-btn"
-                  aria-label={t("filterClear")}
-                  onClick={() => setFilter("")}
-                >
-                  <IconX size={12} />
-                </button>
-              )}
-            </div>
-            {portsError && (
-              <div className="psb-banner psb-banner-warn">
-                <div className="psb-banner-text">{portsError}</div>
-              </div>
-            )}
-            {ports?.truncated && <p className="psb-card-desc">{t("portsTruncated")}</p>}
-            <div className="psb-list">
-              {!ports && portsLoading ? (
-                <div className="psb-empty">
-                  <span>{t("scanning")}</span>
-                </div>
-              ) : filteredListeners.length === 0 ? (
-                <div className="psb-empty">
-                  <span>{filter ? t("noPortsMatch") : t("noPorts")}</span>
-                  {filter && (
-                    <button
-                      type="button"
-                      className="psb-btn psb-btn-sm psb-btn-outline"
-                      onClick={() => setFilter("")}
-                    >
-                      {t("clearFilter")}
-                    </button>
-                  )}
-                </div>
-              ) : (
-                filteredListeners.map((l) => {
-                  const hk = hintKey(l.hint);
-                  const targetEp = formatEndpoint(l.connectHost, l.port);
-                  return (
-                    <div
-                      key={`${l.port}-${l.connectHost}-${l.pid ?? ""}`}
-                      className="psb-port-row"
-                      data-target={l.isTarget ? "true" : "false"}
-                    >
-                      <div className="psb-port-main">
-                        <div className="psb-port-line1">
-                          <span className="psb-port-num psb-mono">{l.port}</span>
-                          {hk && <span className="psb-tag psb-tag-info">{t(hk)}</span>}
-                          {l.isTarget && (
-                            <span className="psb-tag psb-tag-success">{t("currentTarget")}</span>
-                          )}
-                          {l.isFrontDoor && (
-                            <span className="psb-tag psb-tag-neutral">{t("frontDoorBadge")}</span>
-                          )}
-                          {!l.loopbackOnly && (
-                            <span className="psb-tag psb-tag-warning" title={l.host}>
-                              {t("nonLoopbackBadge")}
-                            </span>
-                          )}
-                        </div>
-                        <span className="psb-port-proc" title={`${l.process} · ${l.host}`}>
-                          {l.process}
-                          {l.pid !== null ? ` · PID ${l.pid}` : ""} ·{" "}
-                          <span className="psb-mono">{l.host}</span>
-                        </span>
-                      </div>
-                      {l.isFrontDoor ? (
-                        <span className="psb-tag psb-tag-outline">—</span>
-                      ) : (
-                        <button
-                          type="button"
-                          className={`psb-btn psb-btn-sm ${l.isTarget ? "psb-btn-ghost" : "psb-btn-outline"}`}
-                          disabled={busy || l.isTarget}
-                          onClick={() => void doSwitch(targetEp)}
-                        >
-                          {l.isTarget ? t("currentTarget") : t("usePort")}
-                        </button>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </section>
+          <ListeningPorts
+            ports={ports}
+            portsError={portsError}
+            portsLoading={portsLoading}
+            busy={busy}
+            targetHost={status?.target.host}
+            targetPort={status?.target.port}
+            frontPort={status?.front.port}
+            loadPorts={loadPorts}
+            doSwitch={doSwitch}
+            t={t}
+          />
 
           <section className="psb-card" aria-label={t("connections")}>
             <div className="psb-card-head">
@@ -1204,6 +1058,11 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
               </div>
             </div>
             <p className="psb-card-desc">{t("connectionsDesc")}</p>
+            {status && status.stats.activeConnections > status.sessions.length && (
+              <p className="psb-card-desc">
+                {t("sessionsTruncated", { n: status.sessions.length })}
+              </p>
+            )}
             <div className="psb-conn-list">
               {!status || status.sessions.length === 0 ? (
                 <div className="psb-empty">
@@ -1212,7 +1071,7 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
                   </span>
                 </div>
               ) : (
-                [...status.sessions].reverse().map((s) => {
+                status.sessions.toReversed().map((s) => {
                   const targetPortNow = status?.target.port ?? -1;
                   const targetHostNow = status?.target.host ?? "";
                   const frontPortNow = status?.front.port ?? -1;
@@ -1228,7 +1087,7 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
                           #{s.id}
                         </span>
                         <span style={{ color: "var(--dsw-alias-label-tertiary)" }}>
-                          {formatDuration(Date.now() - s.openedAt)}
+                          {formatDuration(status.time - s.openedAt)}
                         </span>
                       </div>
                       <div className="psb-conn-route psb-mono">
@@ -1340,7 +1199,7 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
                   {!status || status.logs.length === 0 ? (
                     <div className="psb-empty">{t("noLogs")}</div>
                   ) : (
-                    [...status.logs].reverse().map((log, idx) => (
+                    status.logs.toReversed().map((log, idx) => (
                       <div key={`${log.time}-${idx}`} className="psb-log-line">
                         <span className="psb-log-time">{formatClock(log.time)}</span>
                         <span className="psb-log-msg">{log.message}</span>
