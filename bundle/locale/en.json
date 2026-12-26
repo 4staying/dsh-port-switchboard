@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Port switchboard",
-    "description": "Adds a Port switchboard page to the left sidebar: keep one fixed local TCP front door (default 127.0.0.1:12480 — editable anytime and remembered across restarts, e.g. change it to 12920 or reset in one click) so bookmarks, scripts, IDEs, and tunnels only use one address, while new connections route to whichever backend you pick in the panel.",
+    "description": "One fixed local address for all your local services: keep 127.0.0.1:12480 (editable and remembered) and choose what it forwards to from a left-sidebar page. Switch by typing a port or address, clicking a Quick target preset, or clicking Route here on a running service under Local listening ports. Switching affects new connections only; open sessions stay on their original target. Binds to 127.0.0.1 by default—choosing 0.0.0.0 opens it to your local network without a password.",
     "detail": "README.md"
   }
 }
