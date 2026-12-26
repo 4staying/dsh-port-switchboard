@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-port-switchboard
+      name: dsh-port-switchboard
+      config: {}
