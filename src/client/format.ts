@@ -14,6 +14,21 @@ export function frontBrowserUrl(host: string, port: number): string {
   return `http://${formatEndpoint(mapped, port)}/`
 }
 
+/** True for local-only addresses (loopback IPv4/IPv6 or localhost). */
+export function isLoopbackHost(host: string): boolean {
+  const h = host.trim().toLowerCase()
+  return h === 'localhost' || h === '::1' || h.startsWith('127.')
+}
+
+/** Canonical host key so 127.0.0.1, localhost and ::1 compare as the same target. */
+export function canonicalHost(host: string): string {
+  return isLoopbackHost(host) ? '127.0.0.1' : host.trim().toLowerCase()
+}
+
+export function sameEndpoint(a: { host: string; port: number }, b: { host: string; port: number }): boolean {
+  return a.port === b.port && canonicalHost(a.host) === canonicalHost(b.host)
+}
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
   if (bytes < 1024) return `${Math.floor(bytes)} B`
@@ -75,18 +90,19 @@ export function describeError(error: unknown, t: TranslateFn): string {
     )
   const details = err.details || {}
   const str = (key: string, fallback = ''): string => typeof details[key] === 'string' ? details[key] as string : fallback
+  const keptSuffix = details.keptEndpoint ? t('keptNote', { kept: str('keptEndpoint') }) : ''
+
   switch (err.code) {
     case 'EADDRINUSE': {
       const ep = str('endpoint', '')
       if (details.keptEndpoint) return t('errEADDRINUSEKept', { endpoint: ep, kept: str('keptEndpoint') })
       if (ep) return t('errEADDRINUSE', { endpoint: ep })
-      // Bind conflict recorded during automatic startup self-recovery (endpoint string embedded in message).
-      return t('errStartupRetry')
+      return t('errStartupRetryFallback')
     }
     case 'EACCES':
-      return t('errEACCES', { endpoint: str('endpoint', err.message) })
+      return t('errEACCES', { endpoint: str('endpoint', err.message) }) + keptSuffix
     case 'EADDRNOTAVAIL':
-      return t('errEADDRNOTAVAIL', { endpoint: str('endpoint', err.message) })
+      return t('errEADDRNOTAVAIL', { endpoint: str('endpoint', err.message) }) + keptSuffix
     case 'SELF_LOOP':
       return t('errSELF_LOOP', { port: String(details.port ?? '') })
     case 'INVALID_PORT':
@@ -100,9 +116,13 @@ export function describeError(error: unknown, t: TranslateFn): string {
       return t('errTOO_MANY_PRESETS')
     case 'port-switchboard/forbidden':
       return t('errForbidden')
+    case 'TIMEOUT':
+      return t('errTimeout')
     case 'TRANSPORT_ERROR':
+      if (/abort|timeout/i.test(err.message)) return t('errTimeout')
       return t('errTransport', { detail: err.message })
     default:
+      if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) return t('errTimeout')
       return err.message || t('errGeneric')
   }
 }

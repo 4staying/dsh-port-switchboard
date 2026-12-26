@@ -419,6 +419,7 @@ export class SwitchboardProxy {
       session = {
         id,
         client: clientLabel,
+        listenPort: client.localPort ?? this.boundPort ?? this.requestedPort,
         targetHost,
         targetPort,
         target: targetLabel,
@@ -454,6 +455,7 @@ export class SwitchboardProxy {
       .map((s): SessionInfo => ({
         id: s.id,
         client: s.client,
+        listenPort: s.listenPort,
         target: s.target,
         targetHost: s.targetHost,
         targetPort: s.targetPort,

@@ -137,6 +137,8 @@ export class SwitchboardService {
   private closed = false
   private startRetryTimer: ReturnType<typeof setTimeout> | null = null
   private startRetriesLeft = 0
+  private startupRetrying = false
+  private warningCode: string | null = null
 
   constructor(
     { config = {}, statePath, profileName }: { config?: SwitchboardRowConfig; statePath?: string; profileName?: string } = {},
@@ -192,7 +194,7 @@ export class SwitchboardService {
     return this.getStatus({ probe: false })
   }
 
-  private persistSnapshot(): Promise<void> {
+  private persistSnapshot(): Promise<boolean> {
     const target = { host: this.proxy.targetHost, port: this.proxy.targetPort }
     const front = { host: this.proxy.requestedHost, port: this.proxy.requestedPort }
     return this.store.save({
@@ -202,9 +204,16 @@ export class SwitchboardService {
       autoStart: this.persisted.autoStart,
       presets: this.persisted.presets,
       recentTargets: this.persisted.recentTargets,
+    }).then(() => {
+      // A successful write also clears any earlier load/quarantine or persist warning.
+      this.storageWarning = null
+      this.warningCode = null
+      return true
     }).catch((err: unknown) => {
+      this.warningCode = 'PERSIST_FAILED'
       this.storageWarning = `Could not save state to ${this.store.filePath}: ${err instanceof Error ? err.message : String(err)}.`
       this.addLog('warn', this.storageWarning)
+      return false
     })
   }
 
@@ -269,6 +278,8 @@ export class SwitchboardService {
       sessions: snap.sessions,
       lastError: this.lastError ? { ...this.lastError } : null,
       warning: this.storageWarning,
+      warningCode: this.warningCode,
+      startupRetrying: this.startupRetrying,
       logs: this.logs.slice(-60),
       time: Date.now(),
     }
@@ -281,7 +292,7 @@ export class SwitchboardService {
     assertNoSelfLoop(this.proxy.boundPort, next.port)
     const prev = `${this.proxy.targetHost}:${this.proxy.targetPort}`
     this.proxy.setTarget(next.host, next.port)
-    this.lastError = null
+    // Listener bind errors belong to listener lifecycle; switching target must not erase them.
 
     const now = Date.now()
     this.persisted.recentTargets = [
@@ -324,16 +335,26 @@ export class SwitchboardService {
 
   private scheduleStartRetry(): void {
     if (this.closed) return
-    if (this.startRetriesLeft <= 0) this.startRetriesLeft = 20 // ~12 seconds total budget
+    if (this.startRetriesLeft <= 0) {
+      this.startRetriesLeft = 20 // ~12 seconds total budget
+      this.startupRetrying = true
+    }
     if (this.startRetryTimer) return
     this.startRetryTimer = setTimeout(() => {
       this.startRetryTimer = null
-      if (this.closed || this.proxy.running) return
+      if (this.closed) return
+      if (this.proxy.running) {
+        this.startupRetrying = false
+        this.startRetriesLeft = 0
+        this.lastError = null
+        return
+      }
       this.startRetriesLeft -= 1
       this.proxy.start().then(() => {
         if (this.closed) return
         this.lastError = null
         this.startRetriesLeft = 0
+        this.startupRetrying = false
         this.addLog('info', `Front door recovered automatically on ${this.proxy.snapshot().listenEndpoint}.`)
       }).catch((err: unknown) => {
         if (this.closed) return
@@ -341,7 +362,8 @@ export class SwitchboardService {
         this.lastError = { code: e.code, message: e.message, details: e.details }
         if (e.code === 'EADDRINUSE' && this.startRetriesLeft > 0) {
           this.scheduleStartRetry()
-        } else if (this.startRetriesLeft <= 0) {
+        } else {
+          this.startupRetrying = false
           this.addLog('warn', `Front door auto-retry stopped after repeated bind failures on ${this.proxy.requestedPort}.`)
         }
       })
@@ -355,6 +377,7 @@ export class SwitchboardService {
       this.startRetryTimer = null
     }
     this.startRetriesLeft = 0
+    this.startupRetrying = false
   }
 
   async stop(): Promise<StatusSnapshot> {
@@ -370,7 +393,8 @@ export class SwitchboardService {
     const port = input?.port === undefined ? this.proxy.requestedPort : validatePort(input.port)
     assertNoSelfLoop(port, this.proxy.targetPort)
     await this.proxy.setFront({ host, port })
-    this.lastError = null
+    this.clearStartRetry()
+    if (this.proxy.running) this.lastError = null
     await this.persistSnapshot()
     return this.getStatus({ probe: false })
   }

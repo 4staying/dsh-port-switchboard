@@ -16,7 +16,8 @@
 ## 核心特性
 
 - **左侧栏入口 + 独立主面板**：通过 `sidebar.panellist` 与 `main` 插槽原生挂载，自带中英文界面与图标，配色跟随 DSH 明暗主题 token。
-- **可自定义的前门端口**：默认 `12480` 只是初始值；首屏前门卡片可直接修改绑定地址与端口（例如改为 `12920`），自动保存到本配置独立的状态文件，重启后继续生效。
+- **可自定义的前门端口**：默认 `12480` 只是初始值；首屏前门卡片上的 **「修改端口」**（点击后端口数字自动全选，回车即保存，`Esc` 取消）可直接修改绑定地址与端口（例如改为 `12920`），自动保存到本配置独立的状态文件，重启后继续生效；「恢复默认」一键回到 `127.0.0.1:12480`。
+- **改前门的行为边界**：保存后若前门原本已停止，会自动一并启动监听（界面按钮显示「保存并启动」）；保存成功后**旧端口立即停止接受新连接**，写死旧端口的书签/脚本需改为新地址，**已建立的旧连接**保持原目标与入口端口直到关闭（面板「活跃连接」里会标注「来自旧端口」）。
 - **透明四层（L4）TCP 转发**：基于 Node 原生 `node:net`，原样转发 TCP 字节流，**HTTP、WebSocket（Vite HMR、Jupyter kernel）都能直接穿透**；不终结 TLS，不引入第三方代理依赖。
 - **新老连接互不打扰**：每条连接在建立时锁定目标；切换目标只影响**新连接**，已有连接（包括 WebSocket 长连接）保持原目标直到自然关闭，面板中可看到仍连在旧目标上的会话（标记「原目标」）。
 - **一键切换方式丰富**：
@@ -55,7 +56,7 @@ github:4staying/dsh-port-switchboard
 dsh plugin --profile web add github:4staying/dsh-port-switchboard
 ```
 
-安装后默认启用并自动监听 `127.0.0.1:12480`。如果左侧栏没有出现「端口路由」，刷新一次 Web 页面即可。
+首次安装默认启用并自动监听 `127.0.0.1:12480`（若本 profile 之前已在面板里保存过自定义前门端口，重装或重启后沿用已保存的端口）。如果左侧栏没有出现「端口路由」，刷新一次 Web 页面即可。
 
 ### 方式 2：从本地目录安装
 
@@ -144,7 +145,7 @@ pnpm build        # 输出 dist/index.js 与 dist/client.js
 
 ## English Overview
 
-**dsh-port-switchboard** is a standalone TypeScript DSH plugin that binds a fixed local TCP front door (default `127.0.0.1:12480`) and routes new connections to any backend target you pick in the **Port switchboard** left-sidebar panel (or via the `port_switchboard` agent tool). Existing TCP connections keep their original target until closed; HTTP and WebSocket traffic pass through transparently. It includes quick presets, local listener discovery, target reachability checks, safe front-door migration with automatic fallback on bind failure, per-profile atomic persistence, and owner-only authenticated RPC. Prebuilt `dist/` files are committed, so installing from GitHub (`dsh plugin --profile web add github:4staying/dsh-port-switchboard`) requires no build scripts.
+**dsh-port-switchboard** is a standalone TypeScript DSH plugin that binds a fixed-by-default local TCP front door (`127.0.0.1:12480` — editable anytime via **Edit port** on the Front door card and remembered across restarts, or reset to default in one click) and routes new connections to any backend target you pick in the **Port switchboard** left-sidebar panel (or via the `port_switchboard` agent tool, including `switch` and `set_front`). Existing TCP connections keep their original target and front-door port until closed; HTTP and WebSocket traffic pass through transparently. It includes quick presets, local listener discovery, target reachability checks, safe front-door migration with automatic fallback on bind failure, per-profile atomic persistence, and owner-only authenticated RPC. Prebuilt `dist/` files are committed, so installing from GitHub (`dsh plugin --profile web add github:4staying/dsh-port-switchboard`) requires no build scripts.
 
 ## License
 

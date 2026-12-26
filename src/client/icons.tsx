@@ -24,17 +24,17 @@ function svg(size: number, strokeWidth: number, className: string | undefined, .
   }, ...children)
 }
 
-/** Sidebar entry icon: incoming trunk splitting cleanly to a selected port. */
+/** Sidebar entry icon: one incoming trunk fanning out cleanly to three selectable ports (crisp at 16px). */
 export function PanelIcon({ size }: { size?: number; active?: boolean }): ReactNode {
   const s = size ?? 18
   return svg(s, 1.8, undefined,
-    h('path', { key: 'p1', d: 'M3 12h5' }),
-    h('path', { key: 'p2', d: 'M8 12c3.5 0 4-5 7.5-5H20' }),
-    h('path', { key: 'p3', d: 'M8 12c3.5 0 4 5 7.5 5H20' }),
-    h('circle', { key: 'c1', cx: '20', cy: '7', r: '2', fill: 'currentColor', stroke: 'none' }),
-    h('circle', { key: 'c2', cx: '20', cy: '17', r: '2', fill: 'currentColor', stroke: 'none' }),
-    h('path', { key: 'arr1', d: 'M17.5 5.5 20 7l-2.5 1.5' }),
-    h('path', { key: 'arr2', d: 'M17.5 15.5 20 17l-2.5 1.5' }),
+    h('path', { key: 'trunk', d: 'M3 12h4.5' }),
+    h('path', { key: 'top', d: 'M7.5 12C10.5 12 11.5 5.5 16 5.5h2' }),
+    h('path', { key: 'mid', d: 'M7.5 12H18' }),
+    h('path', { key: 'bot', d: 'M7.5 12c3 0 4 6.5 8.5 6.5h2' }),
+    h('circle', { key: 'c1', cx: '19.5', cy: '5.5', r: '2.1', fill: 'currentColor', stroke: 'none' }),
+    h('circle', { key: 'c2', cx: '19.5', cy: '18.5', r: '2.1', fill: 'currentColor', stroke: 'none' }),
+    h('circle', { key: 'c3', cx: '19.5', cy: '12', r: '2.6', fill: 'currentColor' }),
   )
 }
 

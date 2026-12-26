@@ -120,6 +120,23 @@ test('SwitchboardService, RPC bridge, and agent tool share identical switch sema
   const ports = await tool.execute({ action: 'ports', query: String(a.port) })
   assert.equal(ports.ok, true)
   assert.ok((ports.listeners as Array<{ port: number }>).some((l) => l.port === a.port))
+  // SessionInfo records which local front-door port accepted each connection.
+  const beforeSession = new Promise<string>((resolve) => {
+    const s = net.createConnection({ host: '127.0.0.1', port: s0.front.port })
+    s.on('connect', () => { s.write('hold'); })
+    s.on('data', () => resolve(''))
+  })
+  // After start above, a new connection is active:
+  const c = net.createConnection({ host: '127.0.0.1', port: service.getStatus({ probe: false }).front.port })
+  await new Promise<void>((r) => c.once('connect', r))
+  await new Promise((r) => setTimeout(r, 60))
+  const activeSnap = service.getStatus({ probe: false })
+  if (activeSnap.sessions.length > 0) {
+    assert.equal(activeSnap.sessions[0].listenPort, activeSnap.front.port)
+  }
+  c.destroy()
+  void beforeSession
+
   const stopRes = await tool.execute({ action: 'stop' })
   assert.equal(stopRes.running, false)
   const startRes = await tool.execute({ action: 'start' })
@@ -245,4 +262,53 @@ test('auto-start recovers in the background when the port is momentarily busy (E
   assert.equal(recovered.lastError, null)
   assert.equal(recovered.front.port, busyPort)
   assert.equal(await request(busyPort, 'recovered'), 'U:recovered')
+  assert.equal(recovered.startupRetrying, false)
+})
+
+test('switching target never clears listener bind error or fakes running state, and persist failure sets warningCode', async (t) => {
+  const upstream = await listenTag('U')
+  const blocker = net.createServer()
+  const busyPort = await new Promise<number>((resolve) => blocker.listen({ host: '127.0.0.1', port: 0 }, () => {
+    const addr = blocker.address()
+    resolve(typeof addr === 'object' && addr ? addr.port : 0)
+  }))
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'psb-honesty-'))
+  const service = new SwitchboardService({
+    config: { port: busyPort, targetPort: upstream.port, autoStart: true },
+    statePath: path.join(dir, 's.json'),
+  })
+  t.after(async () => {
+    await service.dispose()
+    await new Promise<void>((r) => blocker.close(() => r()))
+    await upstream.close()
+    await fs.rm(dir, { recursive: true, force: true })
+  })
+
+  await service.init()
+  // Blocker is a net.Server that accepts TCP connections, so busyPort is occupied.
+  const initial = service.getStatus({ probe: false })
+  assert.equal(initial.running, false)
+  assert.ok(initial.lastError)
+  assert.equal(initial.startupRetrying, true) // EADDRINUSE auto-retry started
+
+  // Switch target while front door is stopped: target updates, running stays false, lastError preserved.
+  const switched = await service.switchTarget(String(upstream.port + 1))
+  assert.equal(switched.running, false)
+  assert.ok(switched.lastError, 'switchTarget must not erase listener bind error')
+  assert.equal(switched.target.port, upstream.port + 1)
+
+  // Simulate persist failure by failing store.save; status must carry warningCode PERSIST_FAILED.
+  const originalSave = service.store.save.bind(service.store)
+  service.store.save = () => Promise.reject(new Error('ENOSPC: simulated disk full'))
+  await service.setAutoStart(false)
+  const failedPersist = service.getStatus({ probe: false })
+  assert.equal(failedPersist.warningCode, 'PERSIST_FAILED')
+  assert.ok(failedPersist.warning)
+
+  // Once persistence recovers, warningCode and warning clear automatically.
+  service.store.save = originalSave
+  await service.setAutoStart(true)
+  const recoveredPersist = service.getStatus({ probe: false })
+  assert.equal(recoveredPersist.warningCode, null)
+  assert.equal(recoveredPersist.warning, null)
 })

@@ -1,6 +1,6 @@
 {
   "name": "dsh-port-switchboard",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Fixed-by-default local TCP front door (127.0.0.1:12480, editable anytime) for DeepSeek Harness with a left-sidebar switchboard panel and agent tool.",
   "license": "MIT",
   "author": "Zhiming Ye",

@@ -34,6 +34,8 @@ export interface LogEntry {
 export interface SessionInfo {
   id: number
   client: string
+  /** Local front-door port that accepted this connection (distinguishes sessions from before a front move). */
+  listenPort: number
   target: string
   targetHost: string
   targetPort: number
@@ -83,6 +85,10 @@ export interface StatusSnapshot {
   sessions: SessionInfo[]
   lastError: ErrorInfo | null
   warning: string | null
+  /** Set when a state write failed (`PERSIST_FAILED`) so the UI never claims "saved" falsely. */
+  warningCode: string | null
+  /** True while background bind retries are still in progress after EADDRINUSE. */
+  startupRetrying: boolean
   logs: LogEntry[]
   time: number
 }

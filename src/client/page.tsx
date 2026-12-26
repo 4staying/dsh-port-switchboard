@@ -1,13 +1,24 @@
 /** Switchboard main-area management page. */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import type { PortsResult, StatusSnapshot } from '../shared/protocol'
+import type { Preset, PortsResult, StatusSnapshot } from '../shared/protocol'
+import { ApiError } from './api'
 import { writeClipboard } from './clipboard'
-import { describeError, formatBytes, formatClock, formatDuration, formatEndpoint, frontBrowserUrl, hintKey } from './format'
+import {
+  describeError,
+  formatBytes,
+  formatClock,
+  formatDuration,
+  formatEndpoint,
+  frontBrowserUrl,
+  hintKey,
+  isLoopbackHost,
+  sameEndpoint,
+} from './format'
 import { IconChevron, IconCopy, IconEdit, IconExternal, IconRefresh, IconX } from './icons'
 import type { SwitchboardApi, TranslateFn } from './types'
 
-type Toast = { kind: 'success' | 'error' | 'info'; text: string }
+type Toast = { kind: 'success' | 'error' | 'info'; text: string; action?: { label: string; onClick: () => void } }
 
 export interface PageProps {
   t: TranslateFn
@@ -39,12 +50,17 @@ function Switch({ checked, onChange, label, disabled, title }: {
   )
 }
 
+function focusEl(el: HTMLElement | null): void {
+  try { el?.focus({ preventScroll: true }) } catch { /* ignore */ }
+}
+
 export function SwitchboardPage(props: PageProps) {
   const { api, isActive } = props
   const t = props.t
 
   const [status, setStatus] = useState<StatusSnapshot | null>(null)
   const [statusError, setStatusError] = useState<string | null>(null)
+  const [dismissedErrKey, setDismissedErrKey] = useState<string | null>(null)
   const [ports, setPorts] = useState<PortsResult | null>(null)
   const [portsError, setPortsError] = useState<string | null>(null)
   const [portsLoading, setPortsLoading] = useState(false)
@@ -55,6 +71,7 @@ export function SwitchboardPage(props: PageProps) {
   const [helpOpen, setHelpOpen] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [frontEditorOpen, setFrontEditorOpen] = useState(false)
+  const [frontEditorError, setFrontEditorError] = useState<string | null>(null)
   const [presetFormOpen, setPresetFormOpen] = useState(false)
   const [presetName, setPresetName] = useState('')
   const [frontHostDraft, setFrontHostDraft] = useState('')
@@ -64,14 +81,45 @@ export function SwitchboardPage(props: PageProps) {
   const targetInputRef = useRef<HTMLInputElement>(null)
   const filterInputRef = useRef<HTMLInputElement>(null)
   const frontPortRef = useRef<HTMLInputElement>(null)
+  const frontEditBtnRef = useRef<HTMLButtonElement>(null)
+  const presetBtnRef = useRef<HTMLButtonElement>(null)
   const mountedRef = useRef(true)
+  const busyRef = useRef(false)
+  const lastMutationDoneAtRef = useRef(0)
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const statusRef = useRef<StatusSnapshot | null>(null)
+  const portsLoadingRef = useRef(false)
+  const statusSeqRef = useRef(0)
+  const lastAppliedSeqRef = useRef(0)
+
+  statusRef.current = status
+  portsLoadingRef.current = portsLoading
+
+  const showToast = useCallback((next: Toast, durationMs = 3600): void => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+    setToast(next)
+    const timeout = next.action ? 7000 : next.kind === 'error' ? 10000 : durationMs
+    toastTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) setToast(null)
+    }, timeout)
+  }, [])
+
+  const applyStatusIfFresh = useCallback((seq: number, next: StatusSnapshot): void => {
+    if (seq < lastAppliedSeqRef.current) return
+    lastAppliedSeqRef.current = seq
+    setStatus(next)
+    setStatusError(null)
+  }, [])
 
   useEffect(() => {
     mountedRef.current = true
-    return () => { mountedRef.current = false }
+    return () => {
+      mountedRef.current = false
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+    }
   }, [])
 
-  // Keep front-door draft inputs synced unless the user is actively editing them.
+  // Keep front-door draft inputs synced when user is not editing.
   useEffect(() => {
     if (!status || frontTouched || frontEditorOpen) return
     setFrontHostDraft(status.front.host)
@@ -80,36 +128,28 @@ export function SwitchboardPage(props: PageProps) {
 
   // Focus and select the port digits as soon as the front-door editor opens.
   useEffect(() => {
-    if (frontEditorOpen) {
-      setFrontTouched(false)
-      const timer = setTimeout(() => {
-        frontPortRef.current?.focus()
-        frontPortRef.current?.select()
-      }, 0)
-      return () => clearTimeout(timer)
-    }
-    return undefined
+    if (!frontEditorOpen) return undefined
+    const timer = setTimeout(() => {
+      frontPortRef.current?.focus()
+      frontPortRef.current?.select()
+    }, 0)
+    return () => clearTimeout(timer)
   }, [frontEditorOpen])
 
-  // Auto-dismiss success/info toasts; error toasts stay until dismissed or next action.
-  useEffect(() => {
-    if (!toast || toast.kind === 'error') return
-    const timer = setTimeout(() => { if (mountedRef.current) setToast(null) }, 3200)
-    return () => clearTimeout(timer)
-  }, [toast])
-
-  // Status polling while the panel is visible and active.
+  // Status polling while the panel is visible and active; never races with in-flight mutations.
   useEffect(() => {
     let disposed = false
     let inFlight = false
-    const tick = async (): Promise<void> => {
+    const tick = async (force = false): Promise<void> => {
       if (disposed || inFlight || document.hidden || !isActive()) return
+      if (busyRef.current && !force) return
       inFlight = true
+      const seq = ++statusSeqRef.current
+      const startedAt = Date.now()
       try {
         const next = await api.status()
-        if (!disposed) {
-          setStatus(next)
-          setStatusError(null)
+        if (!disposed && startedAt >= lastMutationDoneAtRef.current && (!busyRef.current || force)) {
+          applyStatusIfFresh(seq, next)
         }
       } catch (err) {
         if (!disposed) setStatusError(describeError(err, t))
@@ -117,20 +157,22 @@ export function SwitchboardPage(props: PageProps) {
         inFlight = false
       }
     }
-    void tick()
-    const timer = setInterval(() => { void tick() }, 1000)
-    const onVisibility = (): void => { if (!document.hidden) void tick() }
+    void tick(true)
+    const timer = setInterval(() => { void tick(false) }, 1000)
+    const onVisibility = (): void => { if (!document.hidden) void tick(true) }
     document.addEventListener('visibilitychange', onVisibility)
-    const unsubActive = props.subscribeActive?.(() => { void tick() })
+    const unsubActive = props.subscribeActive?.(() => { void tick(true) })
     return () => {
       disposed = true
       clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisibility)
       unsubActive?.()
     }
-  }, [api, isActive, props.subscribeActive, t])
+  }, [api, applyStatusIfFresh, isActive, props.subscribeActive, t])
 
   const loadPorts = useCallback(async (force = false): Promise<void> => {
+    if (portsLoadingRef.current) return
+    portsLoadingRef.current = true
     setPortsLoading(true)
     try {
       const result = await api.ports(force)
@@ -140,6 +182,7 @@ export function SwitchboardPage(props: PageProps) {
     } catch (err) {
       if (mountedRef.current) setPortsError(describeError(err, t))
     } finally {
+      portsLoadingRef.current = false
       if (mountedRef.current) setPortsLoading(false)
     }
   }, [api, t])
@@ -148,50 +191,90 @@ export function SwitchboardPage(props: PageProps) {
     void loadPorts(false)
   }, [loadPorts])
 
-  const refreshStatusQuiet = useCallback(async (): Promise<void> => {
+  const refreshStatusQuiet = useCallback(async (signal?: AbortSignal): Promise<void> => {
+    const seq = ++statusSeqRef.current
     try {
-      const next = await api.status()
+      const next = await api.status(signal)
       if (mountedRef.current) {
-        setStatus(next)
-        setStatusError(null)
+        applyStatusIfFresh(seq, next)
       }
     } catch { /* next interval retries */ }
-  }, [api])
+  }, [api, applyStatusIfFresh])
 
-  const refreshPortsQuiet = useCallback((): void => {
-    api.ports(false).then((res) => { if (mountedRef.current) setPorts(res) }).catch(() => {})
-  }, [api])
-
+  /**
+   * Shared mutation runner: 12s timeout, race guard with polling, structured feedback.
+   * `checkLastError: true` is reserved for operations that start the listener (`start` or save+start).
+   */
   const runMutation = useCallback(async (
-    fn: () => Promise<StatusSnapshot>,
-    opts?: { success?: (next: StatusSnapshot) => string | null; onSuccess?: (next: StatusSnapshot) => void },
+    fn: (signal: AbortSignal) => Promise<StatusSnapshot>,
+    opts?: {
+      checkLastError?: boolean
+      inlineTarget?: 'front' | 'none'
+      formatResult?: (next: StatusSnapshot, prev: StatusSnapshot | null) => { kind: Toast['kind']; text: string } | null
+      onSuccess?: (next: StatusSnapshot) => void
+    },
   ): Promise<StatusSnapshot | null> => {
+    if (busyRef.current) return null
+    const prev = statusRef.current
+    statusSeqRef.current += 1 // invalidate any in-flight poll snapshot
+    busyRef.current = true
     setBusy(true)
+    setFrontEditorError(null)
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
     setToast(null)
+
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 12_000)
     try {
-      const next = await fn()
+      const next = await fn(controller.signal)
       if (!mountedRef.current) return next
-      setStatus(next)
-      setStatusError(null)
-      if (next.lastError) {
-        setToast({ kind: 'error', text: describeError(next.lastError, t) })
+      applyStatusIfFresh(statusSeqRef.current, next)
+
+      const lastErr = opts?.checkLastError && next.lastError ? next.lastError : null
+      if (lastErr) {
+        const msg = describeError(lastErr, t)
+        if (opts?.inlineTarget === 'front' && frontEditorOpen && !next.startupRetrying) {
+          setFrontEditorError(msg)
+        } else if (!next.startupRetrying) {
+          // When startupRetrying is true, the top amber auto-recovery banner already explains it.
+          showToast({ kind: 'error', text: msg })
+        } else if (opts?.inlineTarget === 'front') {
+          // Front address was saved; listener is auto-retrying in background — close editor and show amber banner.
+          opts.onSuccess?.(next)
+        }
       } else {
-        const msg = opts?.success?.(next)
-        if (msg) setToast({ kind: 'success', text: msg })
+        if (next.warningCode === 'PERSIST_FAILED') {
+          const text = opts?.formatResult?.(next, prev)
+          showToast({ kind: 'error', text: text?.text ?? t('persistWarningBanner') }, 7000)
+        } else {
+          const feedback = opts?.formatResult?.(next, prev)
+          if (feedback) showToast({ kind: feedback.kind, text: feedback.text })
+        }
         opts?.onSuccess?.(next)
       }
-      refreshPortsQuiet()
+
+      // Refresh ports quietly on target/port changes.
+      api.ports(false).then((res) => { if (mountedRef.current) setPorts(res) }).catch(() => {})
       return next
     } catch (err) {
       if (mountedRef.current) {
-        setToast({ kind: 'error', text: describeError(err, t) })
+        const msg = controller.signal.aborted
+          ? t('errTimeout')
+          : describeError(err, t)
+        if (opts?.inlineTarget === 'front') setFrontEditorError(msg)
+        else showToast({ kind: 'error', text: msg }, 6500)
         void refreshStatusQuiet()
       }
       return null
     } finally {
-      if (mountedRef.current) setBusy(false)
+      clearTimeout(timer)
+      if (mountedRef.current) {
+        lastMutationDoneAtRef.current = Date.now()
+        busyRef.current = false
+        setBusy(false)
+      }
     }
-  }, [refreshPortsQuiet, refreshStatusQuiet, t])
+  }, [api, applyStatusIfFresh, frontEditorOpen, refreshStatusQuiet, showToast, t])
 
   const doSwitch = useCallback(async (raw: string): Promise<void> => {
     const value = raw.trim()
@@ -201,56 +284,81 @@ export function SwitchboardPage(props: PageProps) {
       return
     }
     await runMutation(
-      () => api.switchTarget(value),
+      (signal) => api.switchTarget(value, signal),
       {
-        success: (next) => t('switchSuccess', { front: next.front.port, target: next.target.endpoint }),
-        onSuccess: () => setTargetDraft(''),
+        checkLastError: false,
+        formatResult: (next) => {
+          if (next.warningCode === 'PERSIST_FAILED') {
+            return { kind: 'error', text: t('targetAppliedPersistFailed') }
+          }
+          if (!next.running) {
+            return { kind: 'info', text: t('switchSavedWhileStopped', { target: next.target.endpoint }) }
+          }
+          return {
+            kind: 'success',
+            text: t('switchSuccess', { front: next.front.endpoint, target: next.target.endpoint }),
+          }
+        },
+        onSuccess: () => setTargetDraft((cur) => (cur.trim() === value ? '' : cur)),
       },
     )
   }, [api, runMutation, t])
 
-  // Global keyboard shortcuts scoped to when this panel is active.
+  const closeFrontEditor = useCallback((restoreFocus = true): void => {
+    setFrontEditorOpen(false)
+    setFrontEditorError(null)
+    setFrontTouched(false)
+    if (restoreFocus) focusEl(frontEditBtnRef.current)
+  }, [])
+
+  const closePresetForm = useCallback((restoreFocus = true): void => {
+    setPresetFormOpen(false)
+    setPresetName('')
+    if (restoreFocus) focusEl(presetBtnRef.current)
+  }, [])
+
+  // Global keyboard shortcuts scoped to when this panel is active and no modal/dialog is open.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (!isActive() || document.hidden) return
+      if (!isActive() || document.hidden || e.defaultPrevented || e.isComposing || e.keyCode === 229) return
+      const el = e.target as HTMLElement | null
+      if (el?.closest?.('[role="dialog"], [role="menu"]')) return
+
       if (e.key === 'Escape') {
-        if (helpOpen) { setHelpOpen(false); return }
-        if (frontEditorOpen) {
-          setFrontEditorOpen(false)
-          setFrontTouched(false)
-          if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
-          return
-        }
-        if (presetFormOpen) { setPresetFormOpen(false); return }
+        if (helpOpen) { setHelpOpen(false); focusEl(el); return }
+        if (frontEditorOpen) { closeFrontEditor(true); return }
+        if (presetFormOpen) { closePresetForm(true); return }
         const active = document.activeElement
         if (active === filterInputRef.current) { setFilter(''); (active as HTMLElement).blur(); return }
         if (active === targetInputRef.current) { (active as HTMLElement).blur(); return }
         return
       }
-      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return
-      const el = e.target as HTMLElement | null
+      if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return
+      if (document.querySelector('[aria-modal="true"]')) return
       if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return
+      // Do not steal focus away from open inline forms when focus is on one of their buttons.
+      const inForm = frontEditorOpen || presetFormOpen
 
       const key = e.key.toLowerCase()
-      if (key === 't') {
+      if (key === 't' && !inForm) {
         e.preventDefault()
         targetInputRef.current?.focus()
         targetInputRef.current?.select()
-      } else if (key === '/') {
+      } else if (key === '/' && !inForm) {
         e.preventDefault()
         filterInputRef.current?.focus()
         filterInputRef.current?.select()
-      } else if (key === 'r') {
+      } else if (key === 'r' && !inForm && !portsLoadingRef.current) {
         e.preventDefault()
         void loadPorts(true)
-      } else if (e.key === '?') {
+      } else if (e.key === '?' && !inForm) {
         e.preventDefault()
         setHelpOpen((v) => !v)
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [frontEditorOpen, helpOpen, isActive, loadPorts, presetFormOpen])
+  }, [closeFrontEditor, closePresetForm, frontEditorOpen, helpOpen, isActive, loadPorts, presetFormOpen])
 
   const filteredListeners = useMemo(() => {
     const list = ports?.items ?? []
@@ -268,38 +376,106 @@ export function SwitchboardPage(props: PageProps) {
 
   const onCopy = async (text: string): Promise<void> => {
     const ok = await writeClipboard(text)
-    setToast(ok ? { kind: 'success', text: t('copied') } : { kind: 'error', text: t('copyFailed') })
+    showToast(ok ? { kind: 'success', text: t('copied') } : { kind: 'error', text: t('copyFailed') })
   }
 
-  const onApplyFront = (e: FormEvent, override?: { host: string; port: number }, onDone?: () => void): void => {
-    e.preventDefault()
+  /** Save front door via UI; if listener is currently stopped, start it too so "applies immediately" holds. */
+  const submitFrontEdit = (override?: { host: string; port: number }): void => {
+    const isReset = Boolean(override)
     const host = override ? override.host : frontHostDraft.trim()
-    const portNum = override ? override.port : Number(frontPortDraft.trim())
+    const rawPort = override ? String(override.port) : frontPortDraft.trim()
+    const portNum = override ? override.port : Number(rawPort)
+    if (!/^\d+$/.test(rawPort) || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      setFrontEditorError(t('errINVALID_PORT', { port: rawPort }))
+      focusEl(frontPortRef.current)
+      return
+    }
+    if (!host) {
+      setFrontEditorError(t('errINVALID_ENDPOINT'))
+      return
+    }
+    const wasRunning = Boolean(statusRef.current?.running)
     void runMutation(
-      () => api.setFront({ host, port: portNum }),
+      async (signal) => {
+        const saved = await api.setFront({ host, port: portNum }, signal)
+        if (!wasRunning || !saved.running) {
+          return api.start(signal)
+        }
+        return saved
+      },
       {
-        success: (next) => override
-          ? t('resetDefaultSuccess', { endpoint: next.front.endpoint })
-          : t('frontSaveSuccess', { endpoint: next.front.endpoint }),
+        checkLastError: true,
+        inlineTarget: 'front',
+        formatResult: (next, prev) => {
+          if (next.warningCode === 'PERSIST_FAILED') {
+            return { kind: 'error', text: t('frontSavedPersistFailed', { endpoint: next.front.endpoint }) }
+          }
+          if (next.lastError && !next.startupRetrying) {
+            return null
+          }
+          if (isReset) {
+            return { kind: 'success', text: t('resetDefaultSuccess', { endpoint: next.front.endpoint }) }
+          }
+          const oldEp = prev?.front.endpoint
+          if (oldEp && oldEp !== next.front.endpoint) {
+            return { kind: 'info', text: t('frontSaveSuccessWithOld', { endpoint: next.front.endpoint, old: oldEp }) }
+          }
+          return { kind: 'success', text: t('frontSaveSuccess', { endpoint: next.front.endpoint }) }
+        },
         onSuccess: (next) => {
           setFrontTouched(false)
           setFrontHostDraft(next.front.host)
           setFrontPortDraft(String(next.front.configuredPort))
-          onDone?.()
+          closeFrontEditor(true)
         },
       },
     )
   }
 
+  const onApplyFront = (e: FormEvent, override?: { host: string; port: number }): void => {
+    e.preventDefault()
+    submitFrontEdit(override)
+  }
+
   const onSavePreset = (e: FormEvent): void => {
     e.preventDefault()
-    if (!status || !presetName.trim()) return
+    const name = presetName.trim()
+    if (!status || !name || busyRef.current) return
     const targetStr = formatEndpoint(status.target.host, status.target.port)
     void runMutation(
-      () => api.savePreset({ name: presetName.trim(), target: targetStr }),
+      (signal) => api.savePreset({ name, target: targetStr }, signal),
       {
-        success: () => null,
-        onSuccess: () => { setPresetName(''); setPresetFormOpen(false) },
+        checkLastError: false,
+        formatResult: () => ({ kind: 'success', text: t('presetSavedMsg', { name }) }),
+        onSuccess: () => closePresetForm(true),
+      },
+    )
+  }
+
+  const onDeletePreset = (preset: Preset): void => {
+    void runMutation(
+      (signal) => api.deletePreset(preset.id, signal),
+      {
+        checkLastError: false,
+        onSuccess: () => {
+          showToast({
+            kind: 'info',
+            text: t('deletedPresetMsg', { name: preset.name }),
+            action: {
+              label: t('undo'),
+              onClick: () => {
+                void runMutation(
+                  (signal) => api.savePreset({
+                    id: preset.id,
+                    name: preset.name,
+                    target: formatEndpoint(preset.host, preset.port),
+                  }, signal),
+                  { checkLastError: false },
+                )
+              },
+            },
+          })
+        },
       },
     )
   }
@@ -316,6 +492,9 @@ export function SwitchboardPage(props: PageProps) {
     ? frontBrowserUrl(status.front.host, status.front.port)
     : 'http://127.0.0.1:12480/'
 
+  const isDefaultFront = Boolean(status && status.front.host === '127.0.0.1' && status.front.configuredPort === 12480)
+  const draftFrontNonLoopback = !isLoopbackHost(frontHostDraft)
+
   return (
     <div className="psb-page">
       <div className="psb-container">
@@ -325,30 +504,63 @@ export function SwitchboardPage(props: PageProps) {
             <p className="psb-subtitle">{t('subtitle')}</p>
           </div>
           <div className="psb-head-actions">
-            <button type="button" className="psb-btn psb-btn-sm psb-btn-outline" onClick={() => setHelpOpen((v) => !v)} aria-expanded={helpOpen}>
-              <span className="psb-kbd">?</span>
+            <button
+              type="button"
+              className="psb-btn psb-btn-sm psb-btn-outline"
+              onClick={() => setHelpOpen((v) => !v)}
+              aria-expanded={helpOpen}
+              aria-controls="psb-shortcut-help"
+            >
+              <span className="psb-kbd" aria-hidden="true">?</span>
               {t('shortcuts')}
             </button>
             <div className="psb-status-toggle">
-              <span className={`psb-dot ${status?.running ? 'psb-dot-ok' : 'psb-dot-idle'}`} />
-              <span>{status?.running ? t('running') : t('stopped')}</span>
+              <span className={`psb-dot ${status?.running ? 'psb-dot-ok' : 'psb-dot-idle'}`} aria-hidden="true" />
+              <span aria-hidden="true">{!status ? t('statusLoading') : status.running ? t('running') : t('stopped')}</span>
               <Switch
                 checked={Boolean(status?.running)}
                 disabled={busy || !status}
-                label={status?.running ? t('stop') : t('start')}
+                label={t('frontDoorSwitchLabel')}
+                title={status?.running ? t('stop') : t('start')}
                 onChange={(next) => {
                   void runMutation(
-                    () => (next ? api.start() : api.stop()),
-                    { success: (s) => s.running ? `${t('running')} · ${s.front.endpoint}` : t('stopped') },
+                    (signal) => (next ? api.start(signal) : api.stop(signal)),
+                    {
+                      checkLastError: next,
+                      formatResult: next
+                        ? (s) => (s.running ? { kind: 'success' as const, text: `${t('running')} · ${s.front.endpoint}` } : null)
+                        : () => ({ kind: 'info' as const, text: t('stopped') }),
+                    },
                   )
                 }}
               />
             </div>
+            {!status ? (
+              <button
+                type="button"
+                className="psb-btn psb-btn-sm psb-btn-primary"
+                disabled
+              >
+                {t('statusLoading')}
+              </button>
+            ) : !status.running && (
+              <button
+                type="button"
+                className="psb-btn psb-btn-sm psb-btn-primary"
+                disabled={busy}
+                onClick={() => void runMutation((signal) => api.start(signal), {
+                  checkLastError: true,
+                  formatResult: (s) => (s.running ? { kind: 'success', text: `${t('running')} · ${s.front.endpoint}` } : null),
+                })}
+              >
+                {t('start')}
+              </button>
+            )}
           </div>
         </div>
 
         {helpOpen && (
-          <div className="psb-card" role="region" aria-label={t('shortcuts')}>
+          <div className="psb-card" role="region" aria-label={t('shortcuts')} id="psb-shortcut-help">
             <div className="psb-card-head">
               <h2 className="psb-card-title">{t('shortcuts')}</h2>
               <button type="button" className="psb-btn psb-btn-sm psb-btn-ghost" onClick={() => setHelpOpen(false)}>{t('dismiss')}</button>
@@ -372,30 +584,71 @@ export function SwitchboardPage(props: PageProps) {
             </div>
           </div>
         )}
-        {status?.warning && (
+
+        {/* Listener status banner: amber while auto-retrying, error once retry budget is exhausted or stopped. */}
+        {(() => {
+          const errKey = status?.lastError ? `${status.lastError.code}:${status.lastError.message}` : null
+          if (!status?.lastError || status.running || (errKey && errKey === dismissedErrKey)) return null
+          return status.startupRetrying ? (
+            <div className="psb-banner psb-banner-warn" role="status">
+              <div className="psb-banner-text">{t('autoRetryHint', { port: status.front.configuredPort })}</div>
+            </div>
+          ) : (
+            <div className="psb-banner psb-banner-error" role="alert">
+              <div className="psb-banner-text">
+                <strong>{t('frontBannerTitle')}</strong>{' — '}{describeError(status.lastError, t)}
+                {status.lastError.code === 'EADDRINUSE' && ` ${t('autoRetryExhausted', { endpoint: formatEndpoint(status.front.host, status.front.configuredPort) })}`}
+              </div>
+              <div className="psb-banner-actions">
+                <button
+                  type="button"
+                  className="psb-btn psb-btn-sm psb-btn-outline"
+                  disabled={busy}
+                  onClick={() => void runMutation((signal) => api.start(signal), {
+                    checkLastError: true,
+                    formatResult: (s) => (s.running ? { kind: 'success', text: `${t('running')} · ${s.front.endpoint}` } : null),
+                  })}
+                >
+                  {t('retry')}
+                </button>
+                <button
+                  type="button"
+                  className="psb-icon-btn"
+                  aria-label={t('dismiss')}
+                  title={t('dismiss')}
+                  onClick={() => { if (errKey) setDismissedErrKey(errKey) }}
+                >
+                  <IconX size={13} />
+                </button>
+              </div>
+            </div>
+          )
+        })()}
+
+        {status?.warning && status.warningCode !== 'PERSIST_FAILED' && (
           <div className="psb-banner psb-banner-warn" role="status">
             <div className="psb-banner-text">{status.warning}</div>
           </div>
         )}
-        {status?.lastError && (
-          <div className="psb-banner psb-banner-error" role="alert">
-            <div className="psb-banner-text">{describeError(status.lastError, t)}</div>
-            <div className="psb-banner-actions">
-              <button
-                type="button"
-                className="psb-btn psb-btn-sm psb-btn-outline"
-                disabled={busy}
-                onClick={() => void runMutation(() => api.start())}
-              >
-                {t('retry')}
-              </button>
-            </div>
+        {status?.warning && status.warningCode === 'PERSIST_FAILED' && (
+          <div className="psb-banner psb-banner-warn" role="status">
+            <div className="psb-banner-text">{t('persistWarningBanner')}</div>
+          </div>
+        )}
+        {status && !isLoopbackHost(status.front.host) && (
+          <div className="psb-banner psb-banner-warn" role="status">
+            <div className="psb-banner-text">{t('frontSecurityHint')}</div>
           </div>
         )}
         {toast && (
-          <div className={`psb-banner ${toast.kind === 'error' ? 'psb-banner-error' : toast.kind === 'success' ? 'psb-banner-success' : 'psb-banner-warn'}`} role={toast.kind === 'error' ? 'alert' : 'status'}>
+          <div className={`psb-banner psb-toast-banner ${toast.kind === 'error' ? 'psb-banner-error' : toast.kind === 'success' ? 'psb-banner-success' : 'psb-banner-info'}`} role={toast.kind === 'error' ? 'alert' : 'status'}>
             <div className="psb-banner-text">{toast.text}</div>
             <div className="psb-banner-actions">
+              {toast.action && (
+                <button type="button" className="psb-btn psb-btn-sm psb-btn-primary" onClick={() => { const fn = toast.action?.onClick; setToast(null); fn?.() }}>
+                  {toast.action.label}
+                </button>
+              )}
               <button type="button" className="psb-icon-btn" aria-label={t('dismiss')} onClick={() => setToast(null)}><IconX size={13} /></button>
             </div>
           </div>
@@ -407,38 +660,51 @@ export function SwitchboardPage(props: PageProps) {
             <div className="psb-node">
               <div className="psb-node-label">
                 <span>{t('frontDoor')}</span>
-                <span className="psb-tag psb-tag-info">{t('defaultEditable')}</span>
+                <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+                  {!status && <span className="psb-tag psb-tag-outline">{t('statusLoading')}</span>}
+                  {status && !status.running && <span className="psb-tag psb-tag-outline">{t('stopped')}</span>}
+                  {status && !isLoopbackHost(status.front.host) && <span className="psb-tag psb-tag-warning">{t('nonLoopbackFrontTag')}</span>}
+                  <span className="psb-tag psb-tag-info">{isDefaultFront ? t('defaultEditable') : t('customizedTag')}</span>
+                </span>
               </div>
-              <div className="psb-node-addr psb-mono">{status?.front.endpoint ?? '127.0.0.1:12480'}</div>
+              <div className="psb-node-addr psb-mono">{status?.front.endpoint ?? '—'}</div>
               <div className="psb-node-sub">{t('frontDoorCaption')}</div>
               <div className="psb-node-actions">
                 <button
+                  ref={frontEditBtnRef}
                   type="button"
-                  className="psb-btn psb-btn-sm psb-btn-primary"
+                  className="psb-btn psb-btn-sm psb-btn-outline"
                   aria-expanded={frontEditorOpen}
+                  aria-controls="psb-front-editor"
                   onClick={() => {
                     if (frontEditorOpen) {
-                      setFrontEditorOpen(false)
-                      setFrontTouched(false)
+                      closeFrontEditor(true)
                     } else {
                       setFrontHostDraft(status?.front.host ?? '127.0.0.1')
                       setFrontPortDraft(String(status?.front.configuredPort ?? 12480))
                       setFrontTouched(false)
+                      setFrontEditorError(null)
                       setFrontEditorOpen(true)
                     }
                   }}
                 >
                   <IconEdit size={13} />{t('editFrontDoor')}
                 </button>
-                <button type="button" className="psb-btn psb-btn-sm psb-btn-outline" onClick={() => void onCopy(status?.front.endpoint ?? '127.0.0.1:12480')}>
+                <button type="button" className="psb-btn psb-btn-sm psb-btn-ghost" disabled={!status} onClick={() => { if (status) void onCopy(status.front.endpoint) }}>
                   <IconCopy size={13} />{t('copy')}
                 </button>
-                <button type="button" className="psb-btn psb-btn-sm psb-btn-ghost" onClick={() => void onCopy(browserUrl)}>
+                <button type="button" className="psb-btn psb-btn-sm psb-btn-ghost" disabled={!status} onClick={() => void onCopy(browserUrl)}>
                   <IconCopy size={13} />{t('copyUrl')}
                 </button>
-                <a className="psb-btn psb-btn-sm psb-btn-ghost" href={browserUrl} target="_blank" rel="noopener noreferrer">
-                  <IconExternal size={13} />{t('openBrowser')}
-                </a>
+                {status?.running ? (
+                  <a className="psb-btn psb-btn-sm psb-btn-ghost" href={browserUrl} target="_blank" rel="noopener noreferrer">
+                    <IconExternal size={13} />{t('openBrowser')}
+                  </a>
+                ) : (
+                  <button type="button" className="psb-btn psb-btn-sm psb-btn-ghost" disabled title={t('stopped')}>
+                    <IconExternal size={13} />{t('openBrowser')}
+                  </button>
+                )}
               </div>
             </div>
 
@@ -461,11 +727,17 @@ export function SwitchboardPage(props: PageProps) {
               </div>
               <div className="psb-node-addr psb-mono">{status?.target.endpoint ?? '—'}</div>
               <div className="psb-node-sub">{t('targetCaption')}</div>
+              {status && !isLoopbackHost(status.target.host) && (
+                <div className="psb-node-sub">{t('nonLoopbackTargetHint')}</div>
+              )}
+              {status?.running && status.target.health === 'unreachable' && (
+                <div className="psb-node-sub">{t('targetUnreachableHint')}</div>
+              )}
             </div>
           </div>
 
           {frontEditorOpen && (
-            <form onSubmit={(e) => onApplyFront(e, undefined, () => setFrontEditorOpen(false))} className="psb-section-row">
+            <form id="psb-front-editor" onSubmit={(e) => onApplyFront(e)} className="psb-section-row">
               <div className="psb-front-form">
                 <div className="psb-field" style={{ flex: '1 1 150px' }}>
                   <label className="psb-field-label" htmlFor="psb-front-host-inline">{t('frontHostLabel')}</label>
@@ -476,7 +748,7 @@ export function SwitchboardPage(props: PageProps) {
                       value={frontHostDraft}
                       spellCheck={false}
                       autoComplete="off"
-                      onChange={(e) => { setFrontHostDraft(e.target.value); setFrontTouched(true) }}
+                      onChange={(e) => { setFrontHostDraft(e.target.value); setFrontTouched(true); setFrontEditorError(null) }}
                     />
                   </div>
                 </div>
@@ -490,29 +762,43 @@ export function SwitchboardPage(props: PageProps) {
                       value={frontPortDraft}
                       inputMode="numeric"
                       autoComplete="off"
-                      onChange={(e) => { setFrontPortDraft(e.target.value); setFrontTouched(true) }}
+                      onChange={(e) => { setFrontPortDraft(e.target.value); setFrontTouched(true); setFrontEditorError(null) }}
                     />
                   </div>
                 </div>
-                <button type="submit" className="psb-btn psb-btn-primary" disabled={busy}>{t('save')}</button>
+                <button type="submit" className="psb-btn psb-btn-primary" disabled={busy}>
+                  {status?.running ? t('save') : t('saveAndStart')}
+                </button>
                 <button
                   type="button"
                   className="psb-btn psb-btn-ghost"
-                  onClick={() => { setFrontEditorOpen(false); setFrontTouched(false) }}
+                  disabled={busy}
+                  onClick={() => closeFrontEditor(true)}
                 >
                   {t('cancel')}
                 </button>
-                {(status && (status.front.host !== '127.0.0.1' || status.front.configuredPort !== 12480)) && (
+                {!isDefaultFront && status && (
                   <button
                     type="button"
                     className="psb-btn psb-btn-ghost"
                     disabled={busy}
-                    onClick={(e) => onApplyFront(e, { host: '127.0.0.1', port: 12480 }, () => setFrontEditorOpen(false))}
+                    title="127.0.0.1:12480"
+                    onClick={(e) => onApplyFront(e, { host: '127.0.0.1', port: 12480 })}
                   >
                     {t('resetDefaultFront')}
                   </button>
                 )}
               </div>
+              {draftFrontNonLoopback && (
+                <div className="psb-banner psb-banner-warn" role="status">
+                  <div className="psb-banner-text">{t('frontSecurityHint')}</div>
+                </div>
+              )}
+              {frontEditorError && (
+                <div className="psb-banner psb-banner-error" role="alert">
+                  <div className="psb-banner-text">{frontEditorError}</div>
+                </div>
+              )}
               <p className="psb-card-desc">{t('frontEditHint')}</p>
             </form>
           )}
@@ -551,7 +837,7 @@ export function SwitchboardPage(props: PageProps) {
               </div>
               <div className="psb-chips">
                 {status.presets.map((p) => {
-                  const isCurrent = p.port === status.target.port && (p.host === status.target.host || (p.host === '127.0.0.1' && status.target.host === 'localhost'))
+                  const isCurrent = sameEndpoint(p, status.target)
                   return (
                     <span key={p.id} className="psb-chip" data-active={isCurrent ? 'true' : 'false'}>
                       <button
@@ -559,9 +845,10 @@ export function SwitchboardPage(props: PageProps) {
                         className="psb-chip-btn"
                         disabled={busy}
                         aria-pressed={isCurrent}
+                        title={formatEndpoint(p.host, p.port)}
                         onClick={() => { if (!isCurrent) void doSwitch(formatEndpoint(p.host, p.port)) }}
                       >
-                        <span className="psb-chip-name">{p.name}</span>
+                        <span className="psb-chip-name" title={p.name}>{p.name}</span>
                         {p.name !== String(p.port) && <span className="psb-chip-port">{p.port}</span>}
                       </button>
                       <button
@@ -570,7 +857,7 @@ export function SwitchboardPage(props: PageProps) {
                         aria-label={`${t('deletePreset')}: ${p.name}`}
                         title={t('deletePreset')}
                         disabled={busy}
-                        onClick={() => void runMutation(() => api.deletePreset(p.id))}
+                        onClick={() => onDeletePreset(p)}
                       >
                         <IconX size={11} />
                       </button>
@@ -578,29 +865,31 @@ export function SwitchboardPage(props: PageProps) {
                   )
                 })}
                 <button
+                  ref={presetBtnRef}
                   type="button"
                   className="psb-btn psb-btn-sm psb-btn-ghost"
-                  onClick={() => setPresetFormOpen((v) => !v)}
+                  onClick={() => (presetFormOpen ? closePresetForm(true) : setPresetFormOpen(true))}
                   aria-expanded={presetFormOpen}
+                  aria-controls="psb-preset-form"
                 >
                   + {t('savePreset')}
                 </button>
               </div>
               {presetFormOpen && (
-                <form onSubmit={onSavePreset} className="psb-switch-row" style={{ marginTop: 4 }}>
+                <form id="psb-preset-form" onSubmit={onSavePreset} className="psb-switch-row" style={{ marginTop: 4 }}>
                   <div className="psb-input-wrap">
                     <input
                       className="psb-input"
                       value={presetName}
                       placeholder={t('presetNamePlaceholder')}
                       aria-label={t('presetNameLabel')}
-                      maxLength={40}
+                      maxLength={24}
                       autoFocus
                       onChange={(e) => setPresetName(e.target.value)}
                     />
                   </div>
                   <button type="submit" className="psb-btn psb-btn-sm psb-btn-primary" disabled={busy || !presetName.trim()}>{t('save')}</button>
-                  <button type="button" className="psb-btn psb-btn-sm psb-btn-ghost" onClick={() => setPresetFormOpen(false)}>{t('cancel')}</button>
+                  <button type="button" className="psb-btn psb-btn-sm psb-btn-ghost" disabled={busy} onClick={() => closePresetForm(true)}>{t('cancel')}</button>
                 </form>
               )}
             </div>
@@ -611,7 +900,7 @@ export function SwitchboardPage(props: PageProps) {
               <div className="psb-row-label"><span>{t('recent')}</span></div>
               <div className="psb-chips">
                 {status.recentTargets.map((r) => {
-                  const isCurrent = r.host === status.target.host && r.port === status.target.port
+                  const isCurrent = sameEndpoint(r, status.target)
                   return (
                     <button
                       key={`${r.host}:${r.port}`}
@@ -635,7 +924,13 @@ export function SwitchboardPage(props: PageProps) {
             <span className="psb-stat-label">{t('statsActive')}</span>
             <span className="psb-stat-value psb-mono">{status?.stats.activeConnections ?? 0}</span>
             <span className="psb-stat-sub">
-              {status && status.stats.pendingConnections > 0 ? t('statsPending', { n: status.stats.pendingConnections }) : t('running')}
+              {!status
+                ? t('statusLoading')
+                : !status.running
+                  ? t('stopped')
+                  : status.stats.pendingConnections > 0
+                    ? t('statsPending', { n: status.stats.pendingConnections })
+                    : t('running')}
             </span>
           </div>
           <div className="psb-stat">
@@ -686,8 +981,11 @@ export function SwitchboardPage(props: PageProps) {
             {portsError && (
               <div className="psb-banner psb-banner-warn"><div className="psb-banner-text">{portsError}</div></div>
             )}
+            {ports?.truncated && <p className="psb-card-desc">{t('portsTruncated')}</p>}
             <div className="psb-list">
-              {filteredListeners.length === 0 ? (
+              {!ports && portsLoading ? (
+                <div className="psb-empty"><span>{t('scanning')}</span></div>
+              ) : filteredListeners.length === 0 ? (
                 <div className="psb-empty">
                   <span>{filter ? t('noPortsMatch') : t('noPorts')}</span>
                   {filter && <button type="button" className="psb-btn psb-btn-sm psb-btn-outline" onClick={() => setFilter('')}>{t('clearFilter')}</button>}
@@ -742,6 +1040,7 @@ export function SwitchboardPage(props: PageProps) {
                 </div>
               ) : [...status.sessions].reverse().map((s) => {
                 const isOldTarget = s.targetPort !== status.target.port || s.targetHost !== status.target.host
+                const isOldListenPort = Boolean(s.listenPort && status.front.port && s.listenPort !== status.front.port)
                 return (
                   <div key={s.id} className="psb-conn-row">
                     <div className="psb-conn-top">
@@ -752,6 +1051,7 @@ export function SwitchboardPage(props: PageProps) {
                       <span>{s.client}</span>
                       <span aria-hidden="true">→</span>
                       <span style={{ color: 'var(--dsw-alias-label-primary)' }}>{s.target}</span>
+                      {isOldListenPort && <span className="psb-tag psb-tag-info">{t('fromOldPortTag', { port: s.listenPort })}</span>}
                       {isOldTarget && <span className="psb-tag psb-tag-warning">{t('pinnedTag')}</span>}
                     </div>
                     <div className="psb-conn-meta psb-mono">
@@ -771,17 +1071,18 @@ export function SwitchboardPage(props: PageProps) {
             type="button"
             className="psb-adv-toggle"
             aria-expanded={advancedOpen}
+            aria-controls="psb-advanced-body"
             onClick={() => setAdvancedOpen((v) => !v)}
           >
-            <div className="psb-card-title-wrap" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}>
+            <span className="psb-card-title-wrap" style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}>
               <span className="psb-card-title">{t('advanced')}</span>
               <span className="psb-card-desc">{t('advancedDesc')}</span>
-            </div>
+            </span>
             <IconChevron size={16} open={advancedOpen} />
           </button>
 
           {advancedOpen && (
-            <>
+            <div id="psb-advanced-body" className="psb-section-row">
               <div className="psb-divider" />
               <div className="psb-pref-row">
                 <div className="psb-pref-text">
@@ -791,7 +1092,8 @@ export function SwitchboardPage(props: PageProps) {
                 <button
                   type="button"
                   className="psb-btn psb-btn-outline"
-                  disabled={busy || (status?.front.host === '127.0.0.1' && status?.front.configuredPort === 12480)}
+                  disabled={busy || isDefaultFront || !status}
+                  title="127.0.0.1:12480"
                   onClick={(e) => onApplyFront(e, { host: '127.0.0.1', port: 12480 })}
                 >
                   {t('resetDefaultFront')}
@@ -809,7 +1111,9 @@ export function SwitchboardPage(props: PageProps) {
                   checked={status?.autoStart ?? true}
                   disabled={busy || !status}
                   label={t('autoStartLabel')}
-                  onChange={(next) => { void runMutation(() => api.setAutoStart(next)) }}
+                  onChange={(next) => {
+                    void runMutation((signal) => api.setAutoStart(next, signal), { checkLastError: false })
+                  }}
                 />
               </div>
 
@@ -818,7 +1122,13 @@ export function SwitchboardPage(props: PageProps) {
               <div className="psb-section-row">
                 <div className="psb-card-head">
                   <h3 className="psb-card-title">{t('activity')}</h3>
-                  <button type="button" className="psb-btn psb-btn-sm psb-btn-ghost" onClick={() => void runMutation(() => api.clearLogs())}>{t('clearLogs')}</button>
+                  <button
+                    type="button"
+                    className="psb-btn psb-btn-sm psb-btn-ghost"
+                    onClick={() => void runMutation((signal) => api.clearLogs(signal), { checkLastError: false })}
+                  >
+                    {t('clearLogs')}
+                  </button>
                 </div>
                 <div className="psb-logs psb-mono">
                   {!status || status.logs.length === 0 ? (
@@ -831,7 +1141,7 @@ export function SwitchboardPage(props: PageProps) {
                   ))}
                 </div>
               </div>
-            </>
+            </div>
           )}
         </section>
 
