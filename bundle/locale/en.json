@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Port switchboard",
+    "description": "Adds a Port switchboard page to the left sidebar: keep one fixed local TCP front door (default 127.0.0.1:12480 — editable anytime and remembered across restarts, e.g. change it to 12920 or reset in one click) so bookmarks, scripts, IDEs, and tunnels only use one address, while new connections route to whichever backend you pick in the panel.",
+    "detail": "README.md"
+  }
+}

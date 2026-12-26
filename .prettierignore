@@ -1,0 +1,5 @@
+bundle/dist/
+src/assets/
+node_modules/
+package-lock.json
+.cache/

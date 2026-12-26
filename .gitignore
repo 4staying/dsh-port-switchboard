@@ -1,7 +1,27 @@
+# Dependencies
 node_modules/
+.pnp
+.pnp.*
+
+# Build & generated artifacts (never committed to GitHub; built locally via `npm run build`)
+bundle/dist/
+dist/
+*.tsbuildinfo
 *.tgz
-*.log
-.DS_Store
+
+# Caches, logs & test outputs
+.cache/
 coverage/
-.test-build/
-.pnpm-store/
+*.log
+npm-debug.log*
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/settings.json

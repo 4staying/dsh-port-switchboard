@@ -1,0 +1,78 @@
+name: Build DSH Plugin Release Assets
+
+# Packages the plugin into GitHub Release assets only.
+# Never publishes to npmjs (no npm publish, no registry-url, no OIDC id-token).
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Sync bundle version from release tag (if semver)
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const version = process.env.TAG.replace(/^v/, "");
+            if (!/^\d+\.\d+\.\d+([+-].*)?$/.test(version)) process.exit(0);
+            for (const p of ["package.json", "bundle/package.json"]) {
+              const pkg = JSON.parse(fs.readFileSync(p, "utf8"));
+              pkg.version = version;
+              fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + "\n");
+            }
+          '
+
+      - name: Build plugin bundle (Vite)
+        run: npm run build
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run Vitest suite & bundle syntax check
+        run: |
+          npm test
+          for f in bundle/dist/*.js; do
+            node --check "$f"
+          done
+
+      - name: Pack DSH plugin tarball and bundle zip (GitHub Release assets only)
+        run: |
+          mkdir -p release-assets
+          VERSION="$(node -p "require('./bundle/package.json').version")"
+          tar -czf "release-assets/dsh-port-switchboard-${VERSION}.tgz" --transform 's,^\.,package,' -C bundle .
+          (cd bundle && zip -qr "../release-assets/dsh-port-switchboard-bundle.zip" .)
+          ls -lh release-assets
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-port-switchboard-bundle
+          path: release-assets/*
+
+      - name: Upload assets to GitHub Release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" release-assets/* --clobber

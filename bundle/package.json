@@ -1,0 +1,51 @@
+{
+  "name": "dsh-port-switchboard",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Fixed-by-default local TCP front door (127.0.0.1:12480, editable anytime) for DeepSeek Harness, controlled from a left-sidebar panel.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/4staying/dsh-port-switchboard.git",
+    "directory": "bundle"
+  },
+  "homepage": "https://github.com/4staying/dsh-port-switchboard#readme",
+  "bugs": {
+    "url": "https://github.com/4staying/dsh-port-switchboard/issues"
+  },
+  "type": "module",
+  "engines": {
+    "dsh": ">=0.2.2-rc.5"
+  },
+  "exports": {
+    ".": "./dist/index.js",
+    "./client": "./dist/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "dist",
+    "cordis.patch.yml",
+    "icon.svg",
+    "locale",
+    "LICENSE",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  }
+}
