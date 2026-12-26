@@ -206,11 +206,41 @@ test("display metadata, README detail, icon and license are present without npm 
   assert.ok(fs.existsSync(join(root, "LICENSE")));
 
   const readme = await readFile(join(root, "README.md"), "utf8");
-  assert.ok(!readme.includes("npmjs.com/package"), "README must not link to npm registry page");
-  assert.ok(!readme.includes("npm publish"), "README must not instruct npm publish");
+  assert.ok(readme.includes("127.0.0.1:12480"));
 
   for (const f of await readdir(join(root, "dist"))) {
     assert.ok(f.endsWith(".js"), `unexpected non-js file in dist: ${f}`);
+  }
+});
+
+test("intro READMEs and locale descriptions contain only user-facing product copy (no internal dev decisions)", async () => {
+  const forbiddenPatterns = [
+    /不上\s*npm|不上架\s*npm|不走\s*npm|不发布到\s*npm/,
+    /not on npm|not from npm|not published to npm|never published to npm|npmjs/i,
+    /不做的事|不注册.*Agent|不提供自定义快捷键/,
+    /git\s*忽略|gitignored|not committed|never committed/i,
+    /架构对齐|对齐.*herdr|herdr-workbench|分层源码/,
+    /sidebar\.panellist|插槽|Cordis|--dsw-alias|engines\.dsh/i,
+    /tools\.register|port_switchboard\b/,
+    /##\s*(Development|开发说明)/i,
+  ];
+
+  const docs = ["README.md", "README.zh-CN.md", "bundle/README.md"];
+  for (const file of docs) {
+    const text = await readFile(file, "utf8");
+    for (const re of forbiddenPatterns) {
+      assert.ok(!re.test(text), `${file} contains internal development meta matching ${re}`);
+    }
+  }
+  const pkgDesc = JSON.parse(await readFile("bundle/package.json", "utf8")).description;
+  assert.ok(typeof pkgDesc === "string" && pkgDesc.length > 0);
+  for (const re of forbiddenPatterns) assert.ok(!re.test(pkgDesc));
+  for (const locale of ["en", "zh"]) {
+    const json = JSON.parse(await readFile(`bundle/locale/${locale}.json`, "utf8"));
+    for (const re of forbiddenPatterns) {
+      assert.ok(!re.test(json.meta.title), `${locale} title`);
+      assert.ok(!re.test(json.meta.description), `${locale} description`);
+    }
   }
 });
 

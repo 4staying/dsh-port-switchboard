@@ -3,7 +3,7 @@ node_modules/
 .pnp
 .pnp.*
 
-# Build & generated artifacts (never committed to GitHub; built locally via `npm run build`)
+# Build & generated artifacts
 bundle/dist/
 dist/
 *.tsbuildinfo
