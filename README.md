@@ -4,19 +4,12 @@ English | [简体中文](README.zh-CN.md)
 
 [![CI](https://github.com/4staying/dsh-port-switchboard/actions/workflows/ci.yml/badge.svg)](https://github.com/4staying/dsh-port-switchboard/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**One local address for everything you run. Switch what answers behind it in a click.**
+**Switch between local services without changing your bookmarks or scripts.**
 
-Port switchboard gives you a permanent local front door — **`127.0.0.1:12480` by default** — managed from a **Port switchboard / 端口路由** page in the DeepSeek Harness left sidebar. Point your browser bookmarks, scripts, IDE run settings, and tunnels at it once, and decide from one panel which local service receives the traffic.
+Port switchboard forwards TCP connections from one local address to the service you select in the DeepSeek Harness sidebar. For example, you can switch from a Vite app to a Jupyter notebook and keep using the same bookmark.
 
-- Morning → `3000` (your frontend dev server)
-- Afternoon → `5173` (a Vite project)
-- Evening → `8888` (Jupyter)
+## Features
 
-Every one of them is at `http://127.0.0.1:12480`. Your bookmarks, scripts, and notes never have to change. Prefer a different number like `12920`? Choose your own front-door port and it is remembered.
-
-## Why you'll like it
-
-- **One address that stays yours**: use the default `127.0.0.1:12480` or pick any port and bind address you prefer. Reset to default in one click.
 - **Switch however feels fastest**:
   - Type a port or address (`3000`, `localhost:5173`, `127.0.0.1:8888`, `[::1]:9000`) and press Enter or click **Switch**.
   - Click a **Quick target** preset — built-in `3000`, `Vite 5173`, and `Jupyter 8888` included — or save your own, undo a deletion, and revisit **Recent** targets.
@@ -61,12 +54,12 @@ Once installed and enabled, **Port switchboard / 端口路由** appears in the l
 
 ## Quick start
 
-1. Click **Port switchboard / 端口路由** in the DSH left sidebar. By default the front door starts listening on `127.0.0.1:12480` (or your last saved address).
+1. Open **Port switchboard** in the DSH sidebar. The **Front door** card shows the address to use.
 2. Pick a target:
    - Find a running service under **Local listening ports** and click **Route here**, or
    - Type a port such as `5173` in **Switch target** and press Enter, or
    - Click a **Quick target** preset.
-3. Click **Open in browser** on the Front door card (or visit `http://127.0.0.1:12480` yourself). After you switch targets, new TCP connections go to the new app.
+3. For a web app, click **Open in browser**. For scripts or other clients, click **Copy address** on the **Front door** card.
 
 ## Using the panel
 
@@ -76,7 +69,7 @@ Once installed and enabled, **Port switchboard / 端口路由** appears in the l
 | **Current target & Quick targets** | Check where new connections go and whether the target is reachable; type a target, use presets (**Save current as preset**, delete with **Undo**), or pick a recent target. |
 | **Local listening ports**          | Search open TCP ports on your machine by port number or process name, see helpful service labels, and click **Route here** or **Rescan**.                                   |
 | **Active connections**             | Watch live sessions, see which front-door port accepted them and which target they are pinned to, and track per-session traffic.                                            |
-| **Preferences & activity**         | Turn auto-start with DSH on or off, reset the front door to `127.0.0.1:12480`, and view or clear the activity log.                                                          |
+| **Preferences & activity**         | Turn auto-start with DSH on or off, reset the front-door address, and view or clear the activity log.                                                                       |
 
 ### Changing your front-door port
 
@@ -84,12 +77,11 @@ Click **Edit port** on the Front door card, enter a port (and optionally a bind 
 
 - **New port busy?** Your current front door stays up on its existing address, so nothing you are working on goes down.
 - **After a successful change**: the old port stops accepting new connections (connections already open keep running). Remember to update bookmarks or scripts that point to the old port.
-- **Want the default back?** Click **Reset to default** to return to `127.0.0.1:12480`.
 
 ## Good to know
 
 **Why does the panel say “Unreachable” right after installation?**
-A fresh install starts with target `127.0.0.1:3000`. If no service is listening on port `3000` yet, the badge shows **Unreachable** and connections through the front door close immediately (for example, `curl` reports an empty reply / exit code 52). Start a service on port `3000` or switch to a port that is running.
+The switchboard could not connect to the service shown under **Current target**. Start the service or choose a running one under **Local listening ports**.
 
 **Why is my open tab still showing the old app after I switch?**
 Browsers may reuse an existing TCP connection even when you refresh or open another tab. Wait for that connection to close, or stop and restart the front door if you can disconnect all active sessions. Older sessions still running on a previous target are marked **Previous target** (with a “Via old port …” note if you changed the front-door port) under **Active connections**.
@@ -103,7 +95,7 @@ Web apps, HTTP APIs, and WebSockets (including Vite hot reload and Jupyter kerne
 **Is my traffic private and secure?**
 
 - Port discovery and settings storage run on the DSH host. Forwarded traffic and reachability checks go to the target you select, which can be on another machine.
-- By default the front door listens only on `127.0.0.1`, so only programs on your own machine can reach it.
+- When the front door listens on `127.0.0.1`, only programs on the same machine can reach it.
 - Binding to `0.0.0.0` makes the front door reachable from other devices on your local network **without password protection** (the panel shows a warning badge and hint). Only do this on trusted networks, and keep `127.0.0.1` otherwise.
 - Managing the switchboard from DSH requires your owner session.
 - Settings are stored locally in `~/.dsh/port-switchboard/<profile>.json`, kept separate per DSH profile. While the panel is active, it checks reachability every few seconds by opening a short TCP connection to the target.

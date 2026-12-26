@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Port switchboard",
-    "description": "One fixed local address for all your local services: keep 127.0.0.1:12480 (editable and remembered) and choose what it forwards to from a left-sidebar page. Switch by typing a port or address, clicking a Quick target preset, or clicking Route here on a running service under Local listening ports. Switching affects new connections only; open sessions stay on their original target. Binds to 127.0.0.1 by default—choosing 0.0.0.0 opens it to your local network without a password.",
+    "description": "Switch between local services in the DeepSeek Harness sidebar without changing your bookmarks or scripts. New connections go to the selected service. Existing connections stay on their original target.",
     "detail": "README.md"
   }
 }

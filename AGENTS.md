@@ -1,6 +1,6 @@
 # AGENTS.md — Coding Agent Guide for `dsh-port-switchboard`
 
-**dsh-port-switchboard** is a DeepSeek Harness (DSH) plugin that keeps a local TCP **front door** (default `127.0.0.1:12480`, **editable anytime** and remembered across restarts) forwarding to a switchable backend target. Users control it from a **left-sidebar panel** in DSH.
+**dsh-port-switchboard** is a DeepSeek Harness (DSH) plugin that lets users switch the backend for new TCP connections from the left sidebar. The local listening address stays the same when the target changes, and existing sessions keep their original target.
 
 ## 1. Scope Boundaries (Hard Constraints)
 
@@ -43,7 +43,7 @@ node --check bundle/dist/client.js && node --check bundle/dist/index.js
 ## 4. Non-Obvious Technical Gotchas
 
 - **Cordis `ctx.effect` outer callback**: `ctx.effect(fn)` executes `fn()` **immediately** and registers its **return value** as the cleanup. Always write `ctx.effect(() => () => cleanup())`. Never write `ctx.effect(async () => { await resource.dispose(); })` — that disposes the resource during activation!
-- **Host disposal order**: `SwitchboardProxy.dispose()` must run on plugin unload so port `12480` is freed and forwarded sockets close (verified via live uninstall).
+- **Host disposal order**: `SwitchboardProxy.dispose()` must run on plugin unload so the active listening port is freed and forwarded sockets close (verified via live uninstall).
 - **Client bundle format**: `bundle/dist/client.js` is a single-file CJS factory wrapped as `window.__ModuleLoader__.load({id:'dsh-port-switchboard',factory(require){...return module.exports;}});`. Only `react` is external; do not runtime-import `@deepseek-ai/dsh-client-ui-primitives` or other DSH client packages. Use `--dsw-alias-*` CSS theme tokens (zero hex colors in `styles.css`).
 - **Classic JSX runtime**: `vite.config.ts` sets `oxc.jsx.runtime: "classic"` so only `require("react")` appears in `client.js`. Every `.tsx` file must `import * as React from "react";` (named hook imports alongside it are fine, matching herdr).
 - **CSS pipeline**: `.css` files imported under `src/frontend/` are minified by **LightningCSS** (`targets: chrome 128`) and inlined as a string into `client.js` via `inlineClientAssetsPlugin` in `vite.config.ts`. Mount them once via `<SwitchboardStyles>` (`#dsh-port-switchboard-styles`) with cleanup.
