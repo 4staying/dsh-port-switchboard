@@ -1,5 +1,5 @@
 import * as React from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DEFAULT_FRONT_HOST,
   DEFAULT_FRONT_PORT,
@@ -13,15 +13,28 @@ import type {
   StatusSnapshot,
   SwitchboardClientApi,
 } from "../protocol/types.ts";
+import { createPortScanner } from "./port-scan.ts";
 import { ListeningPorts } from "./ListeningPorts.tsx";
 import { writeClipboard } from "./clipboard.ts";
-import { describeError, formatBytes, formatClock, formatDuration } from "./format.ts";
+import {
+  describeError,
+  formatBytes,
+  formatClock,
+  formatDuration,
+  formatRate,
+  isLoopbackClientEndpoint,
+  presetPortSuffix,
+  sessionTargetAppName,
+  shouldShowPresetPort,
+} from "./format.ts";
 import { IconChevron, IconCopy, IconEdit, IconExternal, IconX } from "./icons.tsx";
+import { TrafficChart } from "./TrafficChart.tsx";
 import type { Translator } from "./i18n.ts";
 import css from "./styles.css";
 
 const STYLE_ID = "dsh-port-switchboard-styles";
 const DEFAULT_FRONT = { host: DEFAULT_FRONT_HOST, port: DEFAULT_FRONT_PORT };
+let mountedStyleOwners = 0;
 
 export const SwitchboardStyles: React.FC = React.memo(function SwitchboardStyles() {
   React.useLayoutEffect(() => {
@@ -33,8 +46,10 @@ export const SwitchboardStyles: React.FC = React.memo(function SwitchboardStyles
       document.head.appendChild(el);
     }
     el.textContent = css;
+    mountedStyleOwners += 1;
     return () => {
-      if (el && el.parentNode) el.parentNode.removeChild(el);
+      mountedStyleOwners = Math.max(0, mountedStyleOwners - 1);
+      if (mountedStyleOwners === 0 && el && el.parentNode) el.parentNode.removeChild(el);
     };
   }, []);
   return null;
@@ -116,7 +131,6 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const statusRef = useRef<StatusSnapshot | null>(null);
   const statusRequest = useRef<AbortController | null>(null);
-  const portsRequest = useRef<AbortController | null>(null);
   const mutationRequest = useRef<AbortController | null>(null);
   const translator = useRef(t);
   translator.current = t;
@@ -136,10 +150,8 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
       mountedRef.current = false;
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       statusRequest.current?.abort();
-      portsRequest.current?.abort();
       mutationRequest.current?.abort();
       statusRequest.current = null;
-      portsRequest.current = null;
     };
   }, []);
 
@@ -152,32 +164,14 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
     return () => clearTimeout(timer);
   }, [frontEditorOpen]);
 
-  const loadPorts = useCallback(
-    async (force = false): Promise<void> => {
-      if (portsRequest.current && !force) return;
-      portsRequest.current?.abort();
-      const request = new AbortController();
-      portsRequest.current = request;
-      setPortsLoading(true);
-      try {
-        const result = await client.ports(
-          force,
-          AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]),
-        );
-        if (request.signal.aborted) return;
-        setPorts(result);
-        setPortsError(result.error);
-      } catch (err) {
-        if (!request.signal.aborted) setPortsError(describeError(err, translator.current));
-      } finally {
-        if (portsRequest.current === request) {
-          portsRequest.current = null;
-          setPortsLoading(false);
-        }
-      }
-    },
+  const { loadPorts, cancel } = useMemo(
+    () =>
+      createPortScanner(client, setPorts, setPortsError, setPortsLoading, (key, params) =>
+        translator.current(key, params),
+      ),
     [client],
   );
+  useEffect(() => cancel, [cancel]);
 
   const applyStatus = useCallback(
     (next: StatusSnapshot): void => {
@@ -188,7 +182,7 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
       if (!next.lastError) setDismissedErrKey(null);
       // Routing is derived from live status. Only listener changes require another OS scan.
       if (!prev || prev.running !== next.running || prev.front.endpoint !== next.front.endpoint) {
-        void loadPorts(Boolean(prev));
+        void loadPorts(Boolean(prev), Boolean(prev));
       }
     },
     [loadPorts],
@@ -216,14 +210,18 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
     };
     tick();
     const timer = setInterval(tick, 1000);
+    const portsTimer = setInterval(() => {
+      if (!document.hidden && (!isActive || isActive())) void loadPorts(false, true);
+    }, 15_000);
     document.addEventListener("visibilitychange", tick);
     const unsubActive = subscribeActive?.(tick);
     return () => {
       clearInterval(timer);
+      clearInterval(portsTimer);
       document.removeEventListener("visibilitychange", tick);
       unsubActive?.();
     };
-  }, [refreshStatus, isActive, subscribeActive]);
+  }, [loadPorts, refreshStatus, isActive, subscribeActive]);
 
   const runMutation = useCallback(
     async (
@@ -246,6 +244,8 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
       busyRef.current = true;
       setBusy(true);
       setFrontEditorError(null);
+      // A new attempt must be allowed to surface the same failure again if it recurs.
+      setDismissedErrKey(null);
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       setToast(null);
 
@@ -269,6 +269,8 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
           }
         } else {
           const feedback = opts?.formatResult?.(next, prev);
+          opts?.onSuccess?.(next);
+          // Emit toasts after onSuccess so persistence warnings cannot be overwritten by callers.
           if (next.warningCode === "PERSIST_FAILED") {
             showToast(
               {
@@ -280,7 +282,6 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
           } else if (feedback) {
             showToast({ kind: feedback.kind, text: feedback.text });
           }
-          opts?.onSuccess?.(next);
         }
 
         return next;
@@ -475,6 +476,10 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
   const currentErrKey = status?.lastError
     ? `${status.lastError.code}:${status.lastError.message}`
     : null;
+  const trafficSamples = status?.traffic ?? [];
+  const latestTraffic = trafficSamples.length
+    ? trafficSamples[trafficSamples.length - 1]
+    : undefined;
 
   return (
     <div className="psb-page">
@@ -491,7 +496,11 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
                 className={`psb-dot ${status?.running ? "psb-dot-ok" : "psb-dot-idle"}`}
                 aria-hidden="true"
               />
-              <span aria-hidden="true">
+              <span className="psb-status-name">{t("frontDoor")}</span>
+              <span className="psb-status-sep" aria-hidden="true">
+                ·
+              </span>
+              <span>
                 {!status ? t("statusLoading") : status.running ? t("running") : t("stopped")}
               </span>
               <Switch
@@ -502,46 +511,22 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
                 onChange={(next) => {
                   void runMutation(
                     (signal) => (next ? client.start(signal) : client.stop(signal)),
-                    {
-                      checkLastError: next,
-                      formatResult: next
-                        ? (s) =>
+                    next
+                      ? {
+                          checkLastError: true,
+                          formatResult: (s) =>
                             s.running
                               ? {
                                   kind: "success" as const,
                                   text: `${t("running")} · ${s.front.endpoint}`,
                                 }
-                              : null
-                        : () => ({ kind: "info" as const, text: t("stopped") }),
-                    },
+                              : null,
+                        }
+                      : { checkLastError: false },
                   );
                 }}
               />
             </div>
-            {!status ? (
-              <button type="button" className="psb-btn psb-btn-sm psb-btn-primary" disabled>
-                {t("statusLoading")}
-              </button>
-            ) : (
-              !status.running && (
-                <button
-                  type="button"
-                  className="psb-btn psb-btn-sm psb-btn-primary"
-                  disabled={busy}
-                  onClick={() =>
-                    void runMutation((signal) => client.start(signal), {
-                      checkLastError: true,
-                      formatResult: (s) =>
-                        s.running
-                          ? { kind: "success", text: `${t("running")} · ${s.front.endpoint}` }
-                          : null,
-                    })
-                  }
-                >
-                  {t("start")}
-                </button>
-              )
-            )}
           </div>
         </div>
 
@@ -622,37 +607,6 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
             <div className="psb-banner-text">{t("frontSecurityHint")}</div>
           </div>
         )}
-        {toast && (
-          <div
-            className={`psb-banner psb-toast-banner ${toast.kind === "error" ? "psb-banner-error" : toast.kind === "success" ? "psb-banner-success" : "psb-banner-info"}`}
-            role={toast.kind === "error" ? "alert" : "status"}
-          >
-            <div className="psb-banner-text">{toast.text}</div>
-            <div className="psb-banner-actions">
-              {toast.action && (
-                <button
-                  type="button"
-                  className="psb-btn psb-btn-sm psb-btn-primary"
-                  onClick={() => {
-                    const fn = toast.action?.onClick;
-                    setToast(null);
-                    fn?.();
-                  }}
-                >
-                  {toast.action.label}
-                </button>
-              )}
-              <button
-                type="button"
-                className="psb-icon-btn"
-                aria-label={t("dismiss")}
-                onClick={() => setToast(null)}
-              >
-                <IconX size={13} />
-              </button>
-            </div>
-          </div>
-        )}
 
         <section className="psb-card" aria-label={t("panel")}>
           <div className="psb-flow">
@@ -684,7 +638,7 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
                       closeFrontEditor(true);
                     } else if (status) {
                       setFrontHostDraft(status.front.host);
-                      setFrontPortDraft(String(status.front.port));
+                      setFrontPortDraft(String(status.front.configuredPort));
                       setFrontEditorError(null);
                       setFrontEditorOpen(true);
                     }
@@ -911,11 +865,11 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
                           if (!isCurrent) void doSwitch(formatEndpoint(p.host, p.port));
                         }}
                       >
-                        <span className="psb-chip-name" title={p.name}>
+                        <span className="psb-chip-name" title={formatEndpoint(p.host, p.port)}>
                           {p.name}
                         </span>
-                        {p.name !== String(p.port) && (
-                          <span className="psb-chip-port">{p.port}</span>
+                        {shouldShowPresetPort(p.name, p.port) && (
+                          <span className="psb-chip-port">{presetPortSuffix(p.host, p.port)}</span>
                         )}
                       </button>
                       <button
@@ -1023,7 +977,7 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
             <span className="psb-stat-label">{t("statsSessions")}</span>
             <span className="psb-stat-value psb-mono">{status?.stats.acceptedTotal ?? 0}</span>
             <span className="psb-stat-sub">
-              {t("statsFailed", { n: status?.stats.failedTotal ?? 0 })}
+              {status ? t("statsFailed", { n: status.stats.failedTotal }) : t("statusLoading")}
             </span>
           </div>
           <div className="psb-stat">
@@ -1031,14 +985,22 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
             <span className="psb-stat-value psb-mono">
               {formatBytes(status?.stats.bytesUp ?? 0)}
             </span>
+            <span className="psb-stat-sub">
+              {t("statsCurrentRate", { rate: formatRate(latestTraffic?.up ?? 0) })}
+            </span>
           </div>
           <div className="psb-stat">
             <span className="psb-stat-label">↓ {t("statsDown")}</span>
             <span className="psb-stat-value psb-mono">
               {formatBytes(status?.stats.bytesDown ?? 0)}
             </span>
+            <span className="psb-stat-sub">
+              {t("statsCurrentRate", { rate: formatRate(latestTraffic?.down ?? 0) })}
+            </span>
           </div>
         </div>
+
+        <TrafficChart samples={status?.traffic} t={t} />
 
         <div className="psb-body-grid">
           <ListeningPorts
@@ -1048,7 +1010,9 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
             busy={busy}
             targetHost={status?.target.host}
             targetPort={status?.target.port}
-            frontPort={status?.front.port}
+            configuredPort={status?.front.configuredPort}
+            frontPort={status?.running ? status.front.port : undefined}
+            frontHost={status?.running ? (status.front.boundHost ?? status.front.host) : undefined}
             loadPorts={loadPorts}
             doSwitch={doSwitch}
             t={t}
@@ -1088,14 +1052,58 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
                   const isOldListenPort = Boolean(
                     s.listenPort && frontPortNow > 0 && s.listenPort !== frontPortNow,
                   );
+                  const targetApp = sessionTargetAppName(
+                    s.targetHost,
+                    s.targetPort,
+                    status?.presets ?? [],
+                    ports?.items ?? [],
+                    t,
+                  );
+                  const clientAppText =
+                    s.clientProcess ||
+                    (isLoopbackClientEndpoint(s.client)
+                      ? t("clientLabelFallback")
+                      : t("remoteClientLabel"));
+                  const targetAppText = targetApp ?? s.target;
+                  const clientTitle = s.clientProcess
+                    ? `${s.clientProcess}${s.clientPid ? ` · PID ${s.clientPid}` : ""} · ${s.client}`
+                    : s.client;
+                  const targetTitle =
+                    targetAppText !== s.target ? `${targetAppText} · ${s.target}` : s.target;
                   return (
                     <div key={s.id} className="psb-conn-row">
                       <div className="psb-conn-top">
-                        <span className="psb-mono" style={{ fontWeight: 600 }}>
-                          #{s.id}
-                        </span>
-                        <span style={{ color: "var(--dsw-alias-label-tertiary)" }}>
-                          {formatDuration(status.time - s.openedAt)}
+                        <div
+                          className="psb-conn-apps"
+                          role="group"
+                          aria-label={t("connAppsAria", {
+                            client: clientAppText,
+                            target: targetAppText,
+                          })}
+                        >
+                          <span
+                            className="psb-conn-app psb-conn-app-client"
+                            title={clientTitle}
+                            aria-hidden="true"
+                          >
+                            {clientAppText}
+                          </span>
+                          <span className="psb-conn-app-arrow" aria-hidden="true">
+                            →
+                          </span>
+                          <span
+                            className="psb-conn-app psb-conn-app-target"
+                            title={targetTitle}
+                            aria-hidden="true"
+                          >
+                            {targetAppText}
+                          </span>
+                        </div>
+                        <span
+                          className="psb-mono"
+                          style={{ color: "var(--dsw-alias-label-tertiary)" }}
+                        >
+                          #{s.id} · {formatDuration(status.time - s.openedAt)}
                         </span>
                       </div>
                       <div className="psb-conn-route psb-mono">
@@ -1219,6 +1227,38 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
         </section>
 
         <p className="psb-note">{t("l4Note")}</p>
+
+        {toast && (
+          <div
+            className={`psb-banner psb-toast-banner ${toast.kind === "error" ? "psb-banner-error" : toast.kind === "success" ? "psb-banner-success" : "psb-banner-info"}`}
+            role={toast.kind === "error" ? "alert" : "status"}
+          >
+            <div className="psb-banner-text">{toast.text}</div>
+            <div className="psb-banner-actions">
+              {toast.action && (
+                <button
+                  type="button"
+                  className="psb-btn psb-btn-sm psb-btn-primary"
+                  onClick={() => {
+                    const fn = toast.action?.onClick;
+                    setToast(null);
+                    fn?.();
+                  }}
+                >
+                  {toast.action.label}
+                </button>
+              )}
+              <button
+                type="button"
+                className="psb-icon-btn"
+                aria-label={t("dismiss")}
+                onClick={() => setToast(null)}
+              >
+                <IconX size={13} />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

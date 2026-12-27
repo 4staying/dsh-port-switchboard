@@ -2,7 +2,7 @@
 
 import net from "node:net";
 import { SwitchboardError } from "../protocol/errors.ts";
-import type { SessionInfo } from "../protocol/types.ts";
+import { MAX_TRACKED_SESSIONS_SNAPSHOT, type SessionInfo } from "../protocol/types.ts";
 import {
   DEFAULT_FRONT_HOST,
   DEFAULT_FRONT_PORT,
@@ -14,8 +14,6 @@ import {
   normalizeHost,
   validatePort,
 } from "../protocol/endpoints.ts";
-
-const MAX_TRACKED_SESSIONS_SNAPSHOT = 500;
 
 interface BoundServer {
   server: net.Server;
@@ -178,6 +176,11 @@ export class SwitchboardProxy {
 
   get running(): boolean {
     return this.server !== null && this.server.listening;
+  }
+
+  /** O(1) cumulative byte counters for background traffic sampling (never allocates sessions). */
+  counters(): { bytesUp: number; bytesDown: number } {
+    return { bytesUp: this.bytesUp, bytesDown: this.bytesDown };
   }
 
   private _enqueue<T>(fn: () => Promise<T>): Promise<T> {
@@ -397,6 +400,8 @@ export class SwitchboardProxy {
 
     const peerHost = client.remoteAddress || "unknown";
     const clientLabel = formatEndpoint(peerHost, client.remotePort || 0);
+    const listenHost = client.localAddress;
+    const listenPort = client.localPort ?? this.boundPort ?? this.requestedPort;
     // Pin target at accept time: switching later only affects subsequent connections.
     const targetHost = this.targetHost;
     const targetPort = this.targetPort;
@@ -462,7 +467,8 @@ export class SwitchboardProxy {
       const record = {
         id,
         client: clientLabel,
-        listenPort: client.localPort ?? this.boundPort ?? this.requestedPort,
+        listenHost,
+        listenPort,
         targetHost,
         targetPort,
         target: targetLabel,
@@ -498,6 +504,7 @@ export class SwitchboardProxy {
       sessions.push({
         id: session.id,
         client: session.client,
+        listenHost: session.listenHost,
         listenPort: session.listenPort,
         target: session.target,
         targetHost: session.targetHost,

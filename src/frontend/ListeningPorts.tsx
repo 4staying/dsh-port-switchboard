@@ -1,6 +1,6 @@
 import * as React from "react";
 import { useMemo, useState } from "react";
-import { formatEndpoint, sameEndpoint } from "../protocol/endpoints.ts";
+import { formatEndpoint, listenerRouting, sameEndpoint } from "../protocol/endpoints.ts";
 import type { PortsResult } from "../protocol/types.ts";
 import { formatClock, hintKey } from "./format.ts";
 import { IconRefresh, IconX } from "./icons.tsx";
@@ -13,7 +13,9 @@ interface ListeningPortsProps {
   busy: boolean;
   targetHost?: string;
   targetPort?: number;
+  configuredPort?: number;
   frontPort?: number;
+  frontHost?: string;
   loadPorts: (force: boolean) => Promise<void>;
   doSwitch: (address: string) => Promise<void>;
   t: Translator;
@@ -27,7 +29,9 @@ export const ListeningPorts = React.memo(function ListeningPorts({
   busy,
   targetHost,
   targetPort,
+  configuredPort,
   frontPort,
+  frontHost,
   loadPorts,
   doSwitch,
   t,
@@ -42,6 +46,7 @@ export const ListeningPorts = React.memo(function ListeningPorts({
       const hintText = hk ? t(hk).toLowerCase() : "";
       return (
         String(l.port).includes(q) ||
+        (l.pid !== null && String(l.pid).includes(q)) ||
         l.process.toLowerCase().includes(q) ||
         l.host.toLowerCase().includes(q) ||
         hintText.includes(q)
@@ -93,8 +98,11 @@ export const ListeningPorts = React.memo(function ListeningPorts({
         )}
       </div>
       {portsError && (
-        <div className="psb-banner psb-banner-warn">
-          <div className="psb-banner-text">{portsError}</div>
+        <div className="psb-banner psb-banner-warn" role="status">
+          <div className="psb-banner-text">
+            {portsError}
+            {ports ? ` · ${t("portsStaleHint")}` : ""}
+          </div>
         </div>
       )}
       {ports?.truncated && <p className="psb-card-desc">{t("portsTruncated")}</p>}
@@ -127,7 +135,12 @@ export const ListeningPorts = React.memo(function ListeningPorts({
                     { host: targetHost, port: targetPort },
                   )
                 : l.isTarget;
-            const isFrontDoor = frontPort !== undefined ? l.port === frontPort : l.isFrontDoor;
+            const { isFrontDoor, conflicts } = listenerRouting(
+              l,
+              configuredPort,
+              frontPort,
+              frontHost,
+            );
             return (
               <div
                 key={`${l.port}-${l.connectHost}-${l.pid ?? l.process}`}
@@ -162,7 +175,9 @@ export const ListeningPorts = React.memo(function ListeningPorts({
                   <button
                     type="button"
                     className={`psb-btn psb-btn-sm ${isTarget ? "psb-btn-ghost" : "psb-btn-outline"}`}
-                    disabled={busy || isTarget}
+                    disabled={busy || isTarget || conflicts}
+                    title={conflicts ? t("frontPortConflict") : undefined}
+                    aria-label={conflicts ? t("frontPortConflict") : undefined}
                     onClick={() => void doSwitch(targetEp)}
                   >
                     {isTarget ? t("currentTarget") : t("usePort")}

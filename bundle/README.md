@@ -10,9 +10,9 @@ Port switchboard forwards TCP connections from one local address to the service 
 
 ### Highlights
 
-- **Three ways to switch**: type a port or address and press Enter; click a **Quick target** preset (built-in `3000`, `Vite 5173`, `Jupyter 8888`, plus your own saved presets with undo and recent history); or find a running service under **Local listening ports** and click **Route here**.
+- **Three ways to switch**: type a port or address and press Enter; click a **Quick target** preset (built-in `3000`, `Vite`, `Jupyter`, plus your own saved presets with undo and recent history); or find a running service under **Local listening ports** (auto-refreshed) and click **Route here**.
 - **Existing connections stay connected**: switching changes where **new** connections go. Open tabs, WebSockets (Vite HMR, Jupyter kernels), and other active sessions keep running on their original target — tagged **Previous target** in **Active connections**.
-- **Live visibility**: reachability badge (**Reachable / Unreachable / Checking**), active and pending connections, total and per-session traffic, and an activity log. Follows DeepSeek Harness light and dark themes in English or Chinese.
+- **Live visibility**: reachability badge (**Reachable / Unreachable / Checking**), active and pending connections, total and per-session traffic, a live upload/download rate line chart covering the last 4 minutes, and an activity log. Active connections also show the source client app (when readable) and target service name. Follows DeepSeek Harness light and dark themes in English or Chinese.
 - **Safe port changes and self-recovery**: if a new front-door port is busy, your current front door keeps running unchanged. If a port is briefly held during a restart, it retries in the background and recovers automatically. Settings are saved per DSH profile.
 
 ### Install
@@ -43,7 +43,7 @@ Once enabled, open **Port switchboard / 端口路由** in the left sidebar.
 - **Privacy and network exposure**:
   - Forwarded traffic and reachability checks go to the target you select, which can be on another machine. Control from DSH requires an owner session.
   - Bind to `127.0.0.1` so only your own computer can connect. Binding `0.0.0.0` exposes the front door to your local network **without a password** (the panel warns you) — only do this on trusted networks.
-  - Settings are stored locally in `~/.dsh/port-switchboard/<profile>.json`. While the panel is active, reachability checks open a short TCP connection to the target every few seconds. Port discovery reads local system information.
+  - Settings are stored locally in `~/.dsh/port-switchboard/<profile>.json`. While the panel is active, reachability checks open a short TCP connection to the target every few seconds. Port discovery and source-process lookup read local system information on a best-effort basis. Rate history stays in memory for the last 4 minutes only and is never written to disk.
 - **Disabling or removing**: stops listening, closes forwarded connections, and removes the sidebar page. Re-enabling restores your saved settings.
 
 ---
@@ -56,9 +56,9 @@ Once enabled, open **Port switchboard / 端口路由** in the left sidebar.
 
 ### 核心亮点
 
-- **三种方式随心切换**：输入端口或地址后回车；点击 **「快捷目标」** 预设（内置 `3000`、`Vite 5173`、`Jupyter 8888`，支持收藏自己的预设、删除撤销与最近目标）；或在 **「本地监听端口」** 中找到正在运行的服务，点 **「切到这里」**。
+- **三种方式随心切换**：输入端口或地址后回车；点击 **「快捷目标」** 预设（内置 `3000`、`Vite`、`Jupyter`，支持收藏自己的预设、删除撤销与最近目标）；或在 **「本地监听端口」**（自动刷新）中找到正在运行的服务，点 **「切到这里」**。
 - **老连接不断线**：切换只决定**新连接**去哪里。已经打开的页面、WebSocket（Vite 热更新、Jupyter kernel）等已有会话继续在原目标上运行，并在 **「活跃连接」** 中标注 **「原目标」**。
-- **状态实时可见**：目标可达徽标（**可达 / 不可达 / 检测中**）、活跃与连接中数量、总计与单连接流量、运行日志一应俱全。支持中英文界面，自动跟随明暗主题。
+- **状态实时可见**：目标可达徽标（**可达 / 不可达 / 检测中**）、活跃与连接中数量、总计与单连接流量、最近 4 分钟的实时上下行速率折线图、运行日志一应俱全。**「活跃连接」** 还会显示来源客户端应用（本机进程可识别时）和目标服务名称。支持中英文界面，自动跟随明暗主题。
 - **改端口更稳妥、故障自恢复**：新端口被占用时当前前门保持不变；重启时端口短暂被旧实例占用会在后台自动重试恢复。设置按 DSH profile 独立保存。
 
 ### 安装

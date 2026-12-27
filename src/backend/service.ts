@@ -15,9 +15,17 @@ import type {
   StatusSnapshot,
   SwitchboardBackend,
 } from "../protocol/types.ts";
+import { TRAFFIC_SAMPLE_INTERVAL_MS } from "../protocol/types.ts";
 import { scanListeners, type ScanResult } from "./discovery.ts";
+import {
+  ClientProcessResolver,
+  clientLookupKey,
+  parseAddressPort,
+  type ClientLookupTarget,
+} from "./client-process.ts";
 import { probeTcp, SwitchboardProxy } from "./proxy.ts";
 import { DEFAULT_PRESETS, StateStore } from "./store.ts";
+import { TrafficHistory } from "./traffic-history.ts";
 import {
   DEFAULT_FRONT_HOST,
   DEFAULT_FRONT_PORT,
@@ -25,6 +33,7 @@ import {
   DEFAULT_TARGET_PORT,
   assertNoSelfLoop,
   connectHost,
+  listenerRouting,
   formatEndpoint,
   frontBrowserUrl,
   isLoopbackHost,
@@ -132,6 +141,9 @@ export class SwitchboardService implements SwitchboardBackend {
   };
   private closed = false;
   private startRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private trafficTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly trafficHistory = new TrafficHistory();
+  private readonly clientResolver: ClientProcessResolver;
   private startGeneration = 0;
   private probeController: AbortController | null = null;
   private startupRetrying = false;
@@ -155,6 +167,7 @@ export class SwitchboardService implements SwitchboardBackend {
       connectTimeoutMs: Number(this.config.connectTimeoutMs),
       onLog: (level, message) => this.addLog(level, message),
     });
+    this.clientResolver = new ClientProcessResolver();
   }
 
   addLog(level: string, message: string): void {
@@ -167,6 +180,7 @@ export class SwitchboardService implements SwitchboardBackend {
    * A failed bind is recorded in `lastError` and surfaced in the UI — it never throws out of plugin activation.
    */
   async init(): Promise<StatusSnapshot> {
+    this.ensureTrafficSampling();
     const generation = this.startGeneration;
     const loaded = await this.store.load(this.rowDefaults);
     if (this.closed) return this.getStatus({ probe: false });
@@ -248,10 +262,29 @@ export class SwitchboardService implements SwitchboardBackend {
 
   /** Full JSON status for the panel. */
   getStatus(options: { probe?: boolean } = {}): StatusSnapshot {
+    this.ensureTrafficSampling();
     const { probe = true } = options;
     if (probe) this.triggerHealthProbe(false);
     const snap = this.proxy.snapshot();
+    const lookupTargets: ClientLookupTarget[] = [];
+    for (const session of snap.sessions) {
+      const peer = parseAddressPort(session.client);
+      if (!peer || !session.listenPort) continue;
+      const key = clientLookupKey(peer.host, peer.port, session.listenPort, session.listenHost);
+      const hit = this.clientResolver.peek(key);
+      session.clientProcess = hit?.process ?? null;
+      session.clientPid = hit?.pid ?? null;
+      lookupTargets.push({
+        key,
+        host: peer.host,
+        port: peer.port,
+        remoteHost: session.listenHost,
+        remotePort: session.listenPort,
+      });
+    }
+    if (lookupTargets.length > 0) this.clientResolver.kick(lookupTargets);
     const healthFresh = this.health.targetKey === snap.targetEndpoint;
+    const now = Date.now();
     return {
       running: snap.running,
       front: {
@@ -283,12 +316,13 @@ export class SwitchboardService implements SwitchboardBackend {
         startedAt: snap.startedAt,
       },
       sessions: snap.sessions,
+      traffic: this.trafficHistory.snapshot(now),
       lastError: this.lastError ? { ...this.lastError } : null,
       warning: this.storageWarning,
       warningCode: this.warningCode,
       startupRetrying: this.startupRetrying,
       logs: this.logs.slice(-60),
-      time: Date.now(),
+      time: now,
     };
   }
 
@@ -455,19 +489,26 @@ export class SwitchboardService implements SwitchboardBackend {
       if (this.listenersCache === cache) this.listenersCache = null;
       throw err;
     }
-    const frontPort = this.proxy.boundPort ?? this.proxy.requestedPort;
     const target = { host: this.proxy.targetHost, port: this.proxy.targetPort };
-    const items: ListenerInfo[] = scan.listeners.slice(0, 300).map((l) => ({
-      host: l.host,
-      connectHost: l.connectHost,
-      port: l.port,
-      pid: l.pid,
-      process: l.process,
-      hint: l.hint,
-      isFrontDoor: l.port === frontPort,
-      isTarget: sameEndpoint({ host: l.connectHost, port: l.port }, target),
-      loopbackOnly: isLoopbackHost(l.host),
-    }));
+    const items: ListenerInfo[] = scan.listeners.slice(0, 300).map((l) => {
+      const { isFrontDoor } = listenerRouting(
+        l,
+        this.proxy.requestedPort,
+        this.proxy.running ? (this.proxy.boundPort ?? undefined) : undefined,
+        this.proxy.boundHost ?? undefined,
+      );
+      return {
+        host: l.host,
+        connectHost: l.connectHost,
+        port: l.port,
+        pid: l.pid,
+        process: l.process,
+        hint: l.hint,
+        isFrontDoor,
+        isTarget: sameEndpoint({ host: l.connectHost, port: l.port }, target),
+        loopbackOnly: isLoopbackHost(l.host),
+      };
+    });
     return {
       items,
       total: scan.listeners.length,
@@ -488,7 +529,25 @@ export class SwitchboardService implements SwitchboardBackend {
     this.closed = true;
     this.clearStartRetry();
     this.probeController?.abort();
-    await this.proxy.dispose();
+    if (this.trafficTimer) {
+      clearInterval(this.trafficTimer);
+      this.trafficTimer = null;
+    }
+    await Promise.all([this.proxy.dispose(), this.clientResolver.dispose()]);
     await this.store.flush();
+  }
+
+  /** Start the fixed 2s ring-buffer sampler once; unref'd and never persisted. */
+  private ensureTrafficSampling(): void {
+    if (this.closed || this.trafficTimer) return;
+    const counters = this.proxy.counters();
+    this.trafficHistory.seed(Date.now(), counters.bytesUp, counters.bytesDown);
+    const timer = setInterval(() => {
+      if (this.closed) return;
+      const c = this.proxy.counters();
+      this.trafficHistory.sample(Date.now(), c.bytesUp, c.bytesDown);
+    }, TRAFFIC_SAMPLE_INTERVAL_MS);
+    timer.unref?.();
+    this.trafficTimer = timer;
   }
 }

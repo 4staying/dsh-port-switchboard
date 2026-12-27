@@ -1,7 +1,7 @@
 /** Pure address and port parsing/validation — language- and platform-agnostic. */
 
 import { SwitchboardError } from "./errors.ts";
-import type { Endpoint } from "./types.ts";
+import type { Endpoint, ListenerInfo } from "./types.ts";
 
 export const DEFAULT_FRONT_HOST = "127.0.0.1";
 export const DEFAULT_FRONT_PORT = 12480;
@@ -178,6 +178,24 @@ export function parseEndpoint(input: unknown, defaultHost = DEFAULT_TARGET_HOST)
     host: connectHost(host || defaultHost),
     port: validatePort(/^\d+$/.test(portText.trim()) ? Number(portText.trim()) : portText),
   };
+}
+
+/** A stopped front door still reserves its configured port for the self-loop guard. */
+export function listenerRouting(
+  listener: Pick<ListenerInfo, "connectHost" | "port">,
+  configuredPort?: number,
+  boundPort?: number,
+  boundHost?: string,
+) {
+  const conflicts = listener.port === configuredPort || listener.port === boundPort;
+  const isFrontDoor =
+    listener.port === boundPort &&
+    !!boundHost &&
+    sameEndpoint(
+      { host: listener.connectHost, port: listener.port },
+      { host: connectHost(boundHost), port: boundPort },
+    );
+  return { isFrontDoor, conflicts };
 }
 
 export function assertNoSelfLoop(listenPort: number | null | undefined, targetPort: number): void {
