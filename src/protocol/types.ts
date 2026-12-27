@@ -3,6 +3,7 @@
 export const PACKAGE_NAME = "dsh-port-switchboard";
 export const PANEL_ID = "dsh-port-switchboard";
 export const RPC_CHANNEL = "/port-switchboard";
+export const MAX_TRACKED_SESSIONS_SNAPSHOT = 500;
 /** Fixed traffic history cadence and ring capacity shared by host and client (2s * 120 = 4 min). */
 export const TRAFFIC_SAMPLE_INTERVAL_MS = 2000;
 export const TRAFFIC_HISTORY_CAPACITY = 120;
@@ -36,6 +37,8 @@ export interface SessionInfo {
   clientProcess?: string | null;
   /** PID of the local client process, when known. */
   clientPid?: number | null;
+  /** Actual destination IP on the accepted socket, including for wildcard listeners. */
+  listenHost?: string;
   /** Local front-door port that accepted this connection. */
   listenPort: number;
   target: string;

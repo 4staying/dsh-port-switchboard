@@ -4,6 +4,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import { promisify } from "node:util";
 import { isLoopbackHost } from "../protocol/endpoints.ts";
+import { MAX_TRACKED_SESSIONS_SNAPSHOT } from "../protocol/types.ts";
 import { decodeProcAddress, resolveProcOwners } from "./discovery.ts";
 
 const execFileAsync = promisify(execFile);
@@ -20,21 +21,31 @@ export interface ClientLookupTarget {
   host: string;
   /** Client-side local ephemeral port. */
   port: number;
+  /** Destination IP of the client socket, as observed at accept time. */
+  remoteHost?: string;
   /** Proxy-side local listening port for this connection. */
   remotePort?: number;
 }
 
-export interface SocketOwnerRow {
-  pid: number | null;
-  command: string;
+interface SocketTuple {
   localHost: string;
   localPort: number;
   remoteHost: string | null;
   remotePort: number | null;
 }
 
+export interface SocketOwnerRow extends SocketTuple {
+  pid: number | null;
+  command: string;
+}
+
+interface ProcConnection extends SocketTuple {
+  remoteHost: string;
+  remotePort: number;
+  inode: string;
+}
+
 const MAX_BATCH_TARGETS = 48;
-const MAX_CACHE_ENTRIES = 256;
 const POSITIVE_TTL_MS = 30_000;
 const NEGATIVE_TTL_MS = 10_000;
 const MIN_ATTEMPT_INTERVAL_MS = 1500;
@@ -48,8 +59,13 @@ export function normalizeAddressText(host: string): string {
   return h;
 }
 
-export function clientLookupKey(host: string, port: number, localPort?: number): string {
-  return `${normalizeAddressText(host)}|${port}|${localPort ?? 0}`;
+export function clientLookupKey(
+  host: string,
+  port: number,
+  localPort?: number,
+  localHost?: string,
+): string {
+  return `${normalizeAddressText(host)}|${port}|${normalizeAddressText(localHost ?? "")}|${localPort ?? 0}`;
 }
 
 /** Parse host:port or [v6]:port without throwing on malformed OS output. */
@@ -111,27 +127,12 @@ export function parseLsofTcpOwners(text: string): SocketOwnerRow[] {
 }
 
 /** Parse Linux /proc/net/tcp{,6} non-LISTEN rows. */
-export function parseProcTcpConnections(
-  text: string,
-  isV6: boolean,
-): Array<{
-  localHost: string;
-  localPort: number;
-  remoteHost: string;
-  remotePort: number;
-  inode: string;
-}> {
-  const out: Array<{
-    localHost: string;
-    localPort: number;
-    remoteHost: string;
-    remotePort: number;
-    inode: string;
-  }> = [];
+export function parseProcTcpConnections(text: string, isV6: boolean): ProcConnection[] {
+  const out: ProcConnection[] = [];
   const lines = String(text || "").split("\n");
   for (let i = 1; i < lines.length; i++) {
     const cols = lines[i]!.trim().split(/\s+/);
-    if (cols.length < 10 || cols[3] === "0A") continue;
+    if (cols.length < 10 || cols[3] === "0A" || !/^[1-9]\d*$/.test(cols[9])) continue;
     const lsep = cols[1]!.lastIndexOf(":");
     const rsep = cols[2]!.lastIndexOf(":");
     if (lsep === -1 || rsep === -1) continue;
@@ -175,10 +176,11 @@ export function parseNetstatTcpRows(text: string): SocketOwnerRow[] {
   return rows;
 }
 
-export function matchClientOwnerRows(
+function matchSockets<Row extends SocketTuple, Value>(
   targets: ClientLookupTarget[],
-  rows: SocketOwnerRow[],
-): Map<string, { pid: number; command: string }> {
+  rows: Row[],
+  select: (row: Row) => Value | null,
+): Map<string, Value> {
   const bySocket = new Map<string, ClientLookupTarget[]>();
   for (const t of targets) {
     const k = `${normalizeAddressText(t.host)}|${t.port}`;
@@ -186,20 +188,30 @@ export function matchClientOwnerRows(
     if (list) list.push(t);
     else bySocket.set(k, [t]);
   }
-  const out = new Map<string, { pid: number; command: string }>();
+  const out = new Map<string, Value>();
   for (const row of rows) {
-    if (row.pid === null || row.pid <= 0) continue;
     const candidates = bySocket.get(`${normalizeAddressText(row.localHost)}|${row.localPort}`);
     if (!candidates) continue;
+    const value = select(row);
+    if (value === null) continue;
     for (const t of candidates) {
       if (out.has(t.key)) continue;
-      if (t.remotePort !== undefined) {
-        if (row.remotePort !== t.remotePort) continue;
-      }
-      out.set(t.key, { pid: row.pid, command: row.command });
+      if (t.remotePort !== undefined && row.remotePort !== t.remotePort) continue;
+      if (
+        t.remoteHost !== undefined &&
+        normalizeAddressText(row.remoteHost ?? "") !== normalizeAddressText(t.remoteHost)
+      )
+        continue;
+      out.set(t.key, value);
     }
   }
   return out;
+}
+
+export function matchClientOwnerRows(targets: ClientLookupTarget[], rows: SocketOwnerRow[]) {
+  return matchSockets(targets, rows, ({ pid, command }) =>
+    pid !== null && pid > 0 ? { pid, command } : null,
+  );
 }
 
 function parseTasklistNames(text: string): Map<number, string> {
@@ -267,21 +279,21 @@ async function lookupOnLinux(
     ...(tcp ? parseProcTcpConnections(tcp, false) : []),
     ...(tcp6 ? parseProcTcpConnections(tcp6, true) : []),
   ];
-  const inodeOwners: SocketOwnerRow[] = sockets.map((s) => ({
-    pid: null,
-    command: s.inode,
-    localHost: s.localHost,
-    localPort: s.localPort,
-    remoteHost: s.remoteHost,
-    remotePort: s.remotePort,
-  }));
-  const matchedInodes = matchClientOwnerRows(targets, inodeOwners);
+  return resolveProcClients(targets, sockets, resolveProcOwners);
+}
+
+/** Linux exposes socket inodes first. Only matching inodes need a PID lookup. */
+export async function resolveProcClients(
+  targets: ClientLookupTarget[],
+  sockets: ProcConnection[],
+  resolveOwners: typeof resolveProcOwners,
+): Promise<Map<string, ResolvedProcess>> {
+  const matchedInodes = matchSockets(targets, sockets, (row) => row.inode);
   if (matchedInodes.size === 0) return new Map();
-  const inodes = new Set([...matchedInodes.values()].map((m) => m.command));
-  const owners = await resolveProcOwners(inodes);
+  const owners = await resolveOwners(new Set(matchedInodes.values()));
   const out = new Map<string, ResolvedProcess>();
-  for (const [key, hit] of matchedInodes) {
-    const owner = owners.get(hit.command);
+  for (const [key, inode] of matchedInodes) {
+    const owner = owners.get(inode);
     if (owner) out.set(key, { pid: owner.pid, process: cleanProcessName(owner.process || "") });
   }
   return out;
@@ -370,6 +382,7 @@ export class ClientProcessResolver {
   private readonly entries = new Map<string, CacheEntry>();
   private inFlight: Promise<void> | null = null;
   private lastAttemptAt: number | null = null;
+  private nextIndex = 0;
   private controller: AbortController | null = null;
   private disposed = false;
 
@@ -377,7 +390,7 @@ export class ClientProcessResolver {
     this.lookup = options.lookup ?? defaultClientOwnerLookup;
     this.maxEntries = Math.max(
       16,
-      Math.min(2048, Math.floor(options.maxEntries ?? MAX_CACHE_ENTRIES)),
+      Math.min(2048, Math.floor(options.maxEntries ?? MAX_TRACKED_SESSIONS_SNAPSHOT)),
     );
     this.minAttemptIntervalMs = Math.max(
       0,
@@ -399,17 +412,24 @@ export class ClientProcessResolver {
 
   /** Schedule background resolution for uncached loopback targets; returns immediately. */
   kick(targets: ClientLookupTarget[]): void {
-    if (this.disposed || this.inFlight) return;
+    if (this.disposed || this.inFlight || !targets.length) return;
     const now = Date.now();
+    if (this.lastAttemptAt !== null && now - this.lastAttemptAt < this.minAttemptIntervalMs) return;
+    // Rotate through the full snapshot so expired misses cannot starve later sessions.
     const needed = new Map<string, ClientLookupTarget>();
-    for (const t of targets) {
+    for (let i = 0; i < targets.length; i++) {
+      const index = (this.nextIndex + i) % targets.length;
+      const t = targets[index];
       if (!isLoopbackHost(normalizeAddressText(t.host))) continue;
       if (!needed.has(t.key) && !this.peek(t.key)) needed.set(t.key, t);
+      if (needed.size === MAX_BATCH_TARGETS) {
+        this.nextIndex = (index + 1) % targets.length;
+        break;
+      }
     }
     if (needed.size === 0) return;
-    if (this.lastAttemptAt !== null && now - this.lastAttemptAt < this.minAttemptIntervalMs) return;
 
-    const batch = [...needed.values()].slice(0, MAX_BATCH_TARGETS);
+    const batch = [...needed.values()];
     this.lastAttemptAt = now;
     const controller = new AbortController();
     this.controller = controller;

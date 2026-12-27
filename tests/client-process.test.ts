@@ -9,6 +9,7 @@ import {
   parseLsofTcpOwners,
   parseNetstatTcpRows,
   parseProcTcpConnections,
+  resolveProcClients,
   type ClientLookupTarget,
   type ResolvedProcess,
 } from "../src/backend/client-process.ts";
@@ -86,6 +87,62 @@ test("address, process name, /proc and netstat parsers handle platform variants"
   assert.equal(win.length, 2);
   assert.equal(win[0]!.pid, 4242);
   assert.equal(win[0]!.localPort, 57762);
+});
+
+test("Linux matches live socket inodes before resolving PIDs, including IPv6", async () => {
+  const v4 = "0100007F";
+  const v6 = "00000000000000000000000001000000";
+  const row = (src: string, dst: string, inode: string) =>
+    `0: ${src}:E1A2 ${dst}:30C0 01 00000000:00000000 00:00000000 00000000 501 0 ${inode}`;
+  const sockets = [
+    ...parseProcTcpConnections(
+      ["header", row(v4, v4, "0"), row(v4, "0200007F", "91"), row(v4, v4, "92")].join("\n"),
+      false,
+    ),
+    ...parseProcTcpConnections(["header", row(v6, v6, "93")].join("\n"), true),
+  ];
+  const matches = await resolveProcClients(
+    ["127.0.0.1", "::1"].map((host) => ({
+      key: host,
+      host,
+      port: 57762,
+      remoteHost: host,
+      remotePort: 12480,
+    })),
+    sockets,
+    async (inodes) => {
+      assert.deepEqual(inodes, new Set(["92", "93"]));
+      return new Map([
+        ["92", { pid: 123, process: "node" }],
+        ["93", { pid: 456, process: "curl" }],
+      ]);
+    },
+  );
+  assert.deepEqual(matches.get("127.0.0.1"), { pid: 123, process: "node" });
+  assert.deepEqual(matches.get("::1"), { pid: 456, process: "curl" });
+});
+
+test("owner lookup and cache keys distinguish destination IPs on the same port", () => {
+  const rows = parseLsofTcpOwners(
+    [
+      "p0",
+      "n127.0.0.1:51000->127.0.0.1:12480",
+      "p101",
+      "n127.0.0.1:51000->127.0.0.2:12480",
+      "p202",
+      "n127.0.0.1:51000->127.0.0.1:12480",
+    ].join("\n"),
+  );
+  const targets = ["::ffff:127.0.0.1", "127.0.0.2"].map((remoteHost) => ({
+    key: clientLookupKey("127.0.0.1", 51000, 12480, remoteHost),
+    host: "127.0.0.1",
+    port: 51000,
+    remoteHost,
+    remotePort: 12480,
+  }));
+  const hits = matchClientOwnerRows(targets, rows);
+  assert.equal(hits.get(targets[0].key)?.pid, 202);
+  assert.equal(hits.get(targets[1].key)?.pid, 101);
 });
 
 function deferred<T>() {
@@ -188,4 +245,32 @@ test("resolver enforces hard cache capacity and ignores post-dispose results", a
   await vi.advanceTimersByTimeAsync(1);
   await disposeP;
   assert.equal(r2.peek("late"), undefined);
+});
+
+test("all 500 visible sessions get a turn even when early lookups expire", async () => {
+  vi.useFakeTimers();
+  const targets = Array.from({ length: 500 }, (_, i) => ({
+    key: String(i),
+    host: "127.0.0.1",
+    port: 40000 + i,
+  }));
+  for (const success of [true, false]) {
+    const seen = new Set<string>();
+    const resolver = new ClientProcessResolver({
+      lookup: async (batch) => {
+        assert.ok(batch.length <= 48);
+        for (const t of batch) seen.add(t.key);
+        return success
+          ? new Map(batch.map((t) => [t.key, { pid: 1, process: "node" }]))
+          : new Map();
+      },
+    });
+    for (let i = 0; i < 11; i++) {
+      resolver.kick(targets);
+      await vi.advanceTimersByTimeAsync(2000);
+    }
+    assert.equal(seen.size, targets.length);
+    if (success) assert.ok(targets.every((t) => resolver.peek(t.key)?.pid === 1));
+    await resolver.dispose();
+  }
 });

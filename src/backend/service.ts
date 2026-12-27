@@ -269,7 +269,7 @@ export class SwitchboardService implements SwitchboardBackend {
     for (const session of snap.sessions) {
       const peer = parseAddressPort(session.client);
       if (!peer || !session.listenPort) continue;
-      const key = clientLookupKey(peer.host, peer.port, session.listenPort);
+      const key = clientLookupKey(peer.host, peer.port, session.listenPort, session.listenHost);
       const hit = this.clientResolver.peek(key);
       session.clientProcess = hit?.process ?? null;
       session.clientPid = hit?.pid ?? null;
@@ -277,6 +277,7 @@ export class SwitchboardService implements SwitchboardBackend {
         key,
         host: peer.host,
         port: peer.port,
+        remoteHost: session.listenHost,
         remotePort: session.listenPort,
       });
     }

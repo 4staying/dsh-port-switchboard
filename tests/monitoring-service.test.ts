@@ -75,7 +75,8 @@ test("active sessions resolve local client app asynchronously and sample bounded
     resolved.clientProcess,
     `expected client process name, got ${JSON.stringify(resolved)}`,
   );
-  assert.ok(!resolved.clientProcess.includes("-") || resolved.clientProcess.length > 1);
+  assert.equal(resolved.clientPid, process.pid);
+  assert.equal(resolved.listenHost, client.remoteAddress);
   const s = service.getStatus({ probe: false });
   assert.ok(s.traffic && s.traffic.length <= 120);
   assert.equal(s.stats.bytesUp >= 8192, true);
