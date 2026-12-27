@@ -3,6 +3,9 @@
 export const PACKAGE_NAME = "dsh-port-switchboard";
 export const PANEL_ID = "dsh-port-switchboard";
 export const RPC_CHANNEL = "/port-switchboard";
+/** Fixed traffic history cadence and ring capacity shared by host and client (2s * 120 = 4 min). */
+export const TRAFFIC_SAMPLE_INTERVAL_MS = 2000;
+export const TRAFFIC_HISTORY_CAPACITY = 120;
 
 export type HealthState = "unknown" | "reachable" | "unreachable";
 
@@ -29,6 +32,10 @@ export interface LogEntry {
 export interface SessionInfo {
   id: number;
   client: string;
+  /** Friendly local client process/app name when the OS owner could be resolved. */
+  clientProcess?: string | null;
+  /** PID of the local client process, when known. */
+  clientPid?: number | null;
   /** Local front-door port that accepted this connection. */
   listenPort: number;
   target: string;
@@ -37,6 +44,13 @@ export interface SessionInfo {
   openedAt: number;
   bytesUp: number;
   bytesDown: number;
+}
+
+/** One bounded traffic-rate sample. Rates are bytes per second averaged over the interval ending at time. */
+export interface TrafficSample {
+  time: number;
+  up: number;
+  down: number;
 }
 
 export interface ErrorInfo {
@@ -76,6 +90,8 @@ export interface StatusSnapshot {
     startedAt: number | null;
   };
   sessions: SessionInfo[];
+  /** Bounded chronological ring of recent traffic rates (bytes/sec). Omitted by older hosts. */
+  traffic?: TrafficSample[];
   lastError: ErrorInfo | null;
   warning: string | null;
   warningCode: string | null;

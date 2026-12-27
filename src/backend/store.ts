@@ -8,8 +8,8 @@ import { connectHost, normalizeHost, validatePort } from "../protocol/endpoints.
 
 export const DEFAULT_PRESETS: readonly Preset[] = Object.freeze([
   { id: "preset-3000", name: "3000", host: "127.0.0.1", port: 3000 },
-  { id: "preset-5173", name: "Vite 5173", host: "127.0.0.1", port: 5173 },
-  { id: "preset-8888", name: "Jupyter 8888", host: "127.0.0.1", port: 8888 },
+  { id: "preset-5173", name: "Vite", host: "127.0.0.1", port: 5173 },
+  { id: "preset-8888", name: "Jupyter", host: "127.0.0.1", port: 8888 },
 ]);
 
 export interface PersistedState {
@@ -85,7 +85,15 @@ export function sanitizeState(raw: unknown, defaults: StateDefaults): PersistedS
           : `preset-${ep.port}-${presets.length}`;
       if (seen.has(id)) continue;
       seen.add(id);
-      presets.push({ id, name, host: ep.host, port: ep.port });
+      // Migrate built-in presets saved by older versions whose names duplicated the port.
+      const cleanName =
+        (id === "preset-5173" && name === "Vite 5173") ||
+        (id === "preset-8888" && name === "Jupyter 8888")
+          ? id === "preset-5173"
+            ? "Vite"
+            : "Jupyter"
+          : name;
+      presets.push({ id, name: cleanName, host: ep.host, port: ep.port });
     }
   }
 

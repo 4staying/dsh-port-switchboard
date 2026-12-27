@@ -1,7 +1,7 @@
 import * as React from "react";
 import { useMemo, useState } from "react";
 import { formatEndpoint, sameEndpoint } from "../protocol/endpoints.ts";
-import type { PortsResult } from "../protocol/types.ts";
+import type { ListenerInfo, PortsResult } from "../protocol/types.ts";
 import { formatClock, hintKey } from "./format.ts";
 import { IconRefresh, IconX } from "./icons.tsx";
 import type { Translator } from "./i18n.ts";
@@ -14,12 +14,20 @@ interface ListeningPortsProps {
   targetHost?: string;
   targetPort?: number;
   frontPort?: number;
+  frontHost?: string;
   loadPorts: (force: boolean) => Promise<void>;
   doSwitch: (address: string) => Promise<void>;
   t: Translator;
 }
 
 // Status ticks update byte counts and durations, but usually leave this list unchanged.
+function listenerMatchesFront(l: ListenerInfo, frontPort: number, frontHost?: string): boolean {
+  if (l.port !== frontPort) return false;
+  if (!frontHost) return true;
+  if (l.host === "0.0.0.0" || l.host === "::" || l.host === "*") return true;
+  return sameEndpoint({ host: l.connectHost, port: l.port }, { host: frontHost, port: l.port });
+}
+
 export const ListeningPorts = React.memo(function ListeningPorts({
   ports,
   portsError,
@@ -28,6 +36,7 @@ export const ListeningPorts = React.memo(function ListeningPorts({
   targetHost,
   targetPort,
   frontPort,
+  frontHost,
   loadPorts,
   doSwitch,
   t,
@@ -42,6 +51,7 @@ export const ListeningPorts = React.memo(function ListeningPorts({
       const hintText = hk ? t(hk).toLowerCase() : "";
       return (
         String(l.port).includes(q) ||
+        (l.pid !== null && String(l.pid).includes(q)) ||
         l.process.toLowerCase().includes(q) ||
         l.host.toLowerCase().includes(q) ||
         hintText.includes(q)
@@ -93,8 +103,11 @@ export const ListeningPorts = React.memo(function ListeningPorts({
         )}
       </div>
       {portsError && (
-        <div className="psb-banner psb-banner-warn">
-          <div className="psb-banner-text">{portsError}</div>
+        <div className="psb-banner psb-banner-warn" role="status">
+          <div className="psb-banner-text">
+            {portsError}
+            {ports ? ` · ${t("portsStaleHint")}` : ""}
+          </div>
         </div>
       )}
       {ports?.truncated && <p className="psb-card-desc">{t("portsTruncated")}</p>}
@@ -127,7 +140,10 @@ export const ListeningPorts = React.memo(function ListeningPorts({
                     { host: targetHost, port: targetPort },
                   )
                 : l.isTarget;
-            const isFrontDoor = frontPort !== undefined ? l.port === frontPort : l.isFrontDoor;
+            const isFrontDoor =
+              frontPort !== undefined
+                ? listenerMatchesFront(l, frontPort, frontHost)
+                : l.isFrontDoor;
             return (
               <div
                 key={`${l.port}-${l.connectHost}-${l.pid ?? l.process}`}

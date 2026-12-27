@@ -1,7 +1,7 @@
 {
   "name": "dsh-port-switchboard",
   "private": true,
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Switch between local services from the DeepSeek Harness sidebar while keeping the same address in your bookmarks and scripts.",
   "license": "MIT",
   "type": "module",

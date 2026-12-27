@@ -51,7 +51,7 @@ export function apply(ctx: any): void {
   const t: Translator = createTranslator(ctx.locale.bind(panel));
 
   const client: SwitchboardClientApi = createDshClient(() => ctx.get("connection"));
-  const layout = ctx.get("layout") as
+  type LayoutLike =
     | {
         panelInfo?: {
           getSnapshot(): { activePanelId: string | null };
@@ -60,14 +60,17 @@ export function apply(ctx: any): void {
         selectPanel?(panelId: string | null): void;
       }
     | undefined;
+  // Resolve lazily: layout may be provided after apply() even though listed in dsh.client.inject.
+  const readLayout = (): LayoutLike => ctx.get("layout") as LayoutLike;
 
   const isActive = (): boolean => {
-    const info = layout?.panelInfo?.getSnapshot();
+    const info = readLayout()?.panelInfo?.getSnapshot();
     if (!info) return true;
     return info.activePanelId === panel;
   };
 
   const subscribeActive = (listener: () => void): (() => void) => {
+    const layout = readLayout();
     const sub = layout?.panelInfo?.subscribe;
     if (!sub || !layout?.panelInfo) return () => {};
     let wasActive = isActive();
@@ -84,7 +87,7 @@ export function apply(ctx: any): void {
     }
     if (isActive()) {
       try {
-        layout?.selectPanel?.(null);
+        readLayout()?.selectPanel?.(null);
       } catch {
         // Ignore navigation errors on teardown.
       }
@@ -105,29 +108,56 @@ export function apply(ctx: any): void {
     );
     scope.slots.inject("main", () =>
       scope.slots.register({ name: "main", key: panel, locale: panel }, (p: any) => {
-        const translate = createTranslator(p.t ?? t);
         return (
-          <Boundary
-            t={translate}
-            report={(e) => {
-              try {
-                console.error("[dsh-port-switchboard] render failed", e);
-              } catch {
-                // Ignore logging errors.
-              }
-            }}
-          >
-            <SwitchboardPage
-              client={client}
-              t={translate}
-              isActive={isActive}
-              subscribeActive={subscribeActive}
-            />
-          </Boundary>
+          <PanelSlot
+            slotT={p?.t}
+            fallbackT={t}
+            client={client}
+            isActive={isActive}
+            subscribeActive={subscribeActive}
+          />
         );
       }),
     );
   };
 
   mountUi(ctx);
+}
+
+function PanelSlot({
+  slotT,
+  fallbackT,
+  client,
+  isActive,
+  subscribeActive,
+}: {
+  slotT?: (key: string, params?: Record<string, unknown>) => string;
+  fallbackT: Translator;
+  client: SwitchboardClientApi;
+  isActive: () => boolean;
+  subscribeActive: (fn: () => void) => () => void;
+}) {
+  const translate = React.useMemo(
+    () => (slotT ? createTranslator(slotT) : fallbackT),
+    [slotT, fallbackT],
+  );
+  return (
+    <Boundary
+      t={translate}
+      report={(e) => {
+        try {
+          console.error("[dsh-port-switchboard] render failed", e);
+        } catch {
+          // Ignore logging errors.
+        }
+      }}
+    >
+      <SwitchboardPage
+        client={client}
+        t={translate}
+        isActive={isActive}
+        subscribeActive={subscribeActive}
+      />
+    </Boundary>
+  );
 }

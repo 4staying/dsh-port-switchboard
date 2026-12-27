@@ -180,6 +180,11 @@ export class SwitchboardProxy {
     return this.server !== null && this.server.listening;
   }
 
+  /** O(1) cumulative byte counters for background traffic sampling (never allocates sessions). */
+  counters(): { bytesUp: number; bytesDown: number } {
+    return { bytesUp: this.bytesUp, bytesDown: this.bytesDown };
+  }
+
   private _enqueue<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.queue.then(fn, fn);
     this.queue = run.then(
