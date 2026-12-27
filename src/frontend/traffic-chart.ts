@@ -1,6 +1,10 @@
 /** Pure geometry helpers for the traffic-rate chart (no React or DOM dependencies). */
 
-import { TRAFFIC_HISTORY_CAPACITY, type TrafficSample } from "../protocol/types.ts";
+import {
+  TRAFFIC_HISTORY_CAPACITY,
+  TRAFFIC_SAMPLE_INTERVAL_MS,
+  type TrafficSample,
+} from "../protocol/types.ts";
 
 /** Maximum points rendered by the chart; matches the host ring buffer capacity (120). */
 export const MAX_TRAFFIC_POINTS = TRAFFIC_HISTORY_CAPACITY;
@@ -14,6 +18,8 @@ export const CHART_PAD_X = 4;
 
 /** Baseline vertical scale when there is no positive traffic yet: 1 KB/s. */
 const BASELINE_SCALE = 1024;
+const WINDOW_MS = MAX_TRAFFIC_POINTS * TRAFFIC_SAMPLE_INTERVAL_MS;
+const GAP_MS = 2 * TRAFFIC_SAMPLE_INTERVAL_MS;
 
 /** One sanitized sample placed in view-box coordinates. */
 export interface TrafficChartPoint {
@@ -54,9 +60,17 @@ function buildPath(
   let path = "";
   for (let index = 0; index < points.length; index += 1) {
     const point = points[index];
-    const command = index === 0 ? "M" : "L";
+    const startsSegment = index === 0 || point.time - points[index - 1].time > GAP_MS;
+    const command = startsSegment ? "M" : "L";
     const prefix = index === 0 ? "" : " ";
     path += `${prefix}${command} ${formatCoordinate(point.x)} ${formatCoordinate(pickY(point))}`;
+    // A lone sample between gaps needs a round cap to stay visible.
+    if (
+      startsSegment &&
+      points.length > 1 &&
+      (!points[index + 1] || points[index + 1].time - point.time > GAP_MS)
+    )
+      path += " l 0 0";
   }
   return path;
 }
@@ -106,48 +120,35 @@ export function niceScaleMax(maxValue: number): number {
   return Number.isFinite(rounded) && rounded > 0 ? rounded : Number.MAX_VALUE;
 }
 
-/**
- * Map a horizontal position in view-box units to the nearest rendered sample index.
- * Samples use fixed-step right alignment, so the newest point sits on the right edge
- * and older points advance leftwards by `width / (MAX_TRAFFIC_POINTS - 1)` per sample.
- * Returns null when there is nothing to hover.
- */
-export function sampleIndexAtX(
-  x: number,
-  sampleCount: number,
-  width: number = CHART_WIDTH,
-): number | null {
-  if (!Number.isFinite(x) || !Number.isFinite(sampleCount) || !Number.isFinite(width)) {
-    return null;
+/** Use the same timestamp positions for drawing and hover, leaving gaps inactive. */
+export function sampleIndexAtX(x: number, geometry: TrafficChartGeometry): number | null {
+  const { points, width, padX } = geometry;
+  if (!Number.isFinite(x) || !points.length) return null;
+  const radius = (width - 2 * padX) / (MAX_TRAFFIC_POINTS - 1) / 2;
+  if (x < points[0].x - radius) return points[0].x <= padX ? 0 : null;
+  for (let i = 1; i < points.length; i++) {
+    const right = points[i];
+    if (x > right.x) continue;
+    const left = points[i - 1];
+    const distanceLeft = x - left.x;
+    const distanceRight = right.x - x;
+    if (right.time - left.time > GAP_MS && Math.min(distanceLeft, distanceRight) > radius)
+      return null;
+    return distanceLeft <= distanceRight ? i - 1 : i;
   }
-  const count = Math.floor(sampleCount);
-  if (count <= 0 || width <= 0) return null;
-  const padX = Math.min(CHART_PAD_X, width / 4);
-  const right = width - padX;
-  const step = (width - 2 * padX) / (MAX_TRAFFIC_POINTS - 1);
-  const firstX = right - (Math.min(count, MAX_TRAFFIC_POINTS) - 1) * step;
-  // Leave undrawn space on the left of a partially filled window non-interactive.
-  if (count < MAX_TRAFFIC_POINTS && x < firstX - step / 2) return null;
-  const stepsFromRight = (right - x) / step;
-  const index = count - 1 - Math.round(stepsFromRight);
-  return Math.min(count - 1, Math.max(0, index));
+  return points.length - 1;
 }
 
-/**
- * Build paths and readouts for a chart frame.
- * Horizontal placement is right-aligned with a fixed step:
- * `x = width - (count - 1 - index) * (width / (MAX_TRAFFIC_POINTS - 1))`,
- * so a single sample sits at the right edge and 120 samples span the full width.
- * Vertical placement is `y = height - padY - (rate / scaleMax) * (height - 2 * padY)`,
- * clamped to `[padY, height - padY]`.
- */
+/** Align the latest sample to the right and preserve elapsed time across missed ticks. */
 export function buildChartGeometry(
   samples: readonly TrafficSample[] | undefined,
   width: number = CHART_WIDTH,
   height: number = CHART_HEIGHT,
   padY: number = CHART_PAD_Y,
 ): TrafficChartGeometry {
-  const list = sanitizeSamples(samples);
+  const sorted = sanitizeSamples(samples);
+  const latestTime = sorted.at(-1)?.time ?? 0;
+  const list = sorted.filter((sample) => latestTime - sample.time < WINDOW_MS);
   const w = Number.isFinite(width) && width > 0 ? width : CHART_WIDTH;
   const h = Number.isFinite(height) && height > 0 ? height : CHART_HEIGHT;
   const requestedPad = Number.isFinite(padY) && padY >= 0 ? padY : CHART_PAD_Y;
@@ -160,17 +161,20 @@ export function buildChartGeometry(
   const scaleMax = niceScaleMax(peakRate);
   const innerHeight = h - 2 * pad;
   const innerWidth = Math.max(0, w - 2 * padX);
-  const step = innerWidth / (MAX_TRAFFIC_POINTS - 1);
   const count = list.length;
+  const span = Math.max(
+    (MAX_TRAFFIC_POINTS - 1) * TRAFFIC_SAMPLE_INTERVAL_MS,
+    latestTime - (list[0]?.time ?? 0),
+  );
   const toY = (rate: number): number => {
     const raw = h - pad - (Math.max(0, rate) / scaleMax) * innerHeight;
     return Math.min(h - pad, Math.max(pad, raw));
   };
-  const points: TrafficChartPoint[] = list.map((sample, index) => ({
+  const points: TrafficChartPoint[] = list.map((sample) => ({
     time: sample.time,
     up: sample.up,
     down: sample.down,
-    x: w - padX - (count - 1 - index) * step,
+    x: Math.max(padX, w - padX - ((latestTime - sample.time) * innerWidth) / span),
     yUp: toY(sample.up),
     yDown: toY(sample.down),
   }));

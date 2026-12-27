@@ -1,5 +1,5 @@
 import * as React from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { TrafficSample } from "../protocol/types.ts";
 import { formatClock, formatRate } from "./format.ts";
 import type { Translator } from "./i18n.ts";
@@ -25,47 +25,23 @@ export const TrafficChart: React.FC<TrafficChartProps> = React.memo(function Tra
 }: TrafficChartProps) {
   const geometry = useMemo(() => buildChartGeometry(samples), [samples]);
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
-  const hoverIndexRef = useRef<number | null>(null);
+  const [hoverX, setHoverX] = useState<number | null>(null);
   const sampleCount = geometry.points.length;
-
-  // Keep the hovered index valid as the bounded history slides and shrinks.
-  useEffect(() => {
-    const current = hoverIndexRef.current;
-    if (current === null) return;
-    if (sampleCount === 0) {
-      hoverIndexRef.current = null;
-      setHoverIndex(null);
-    } else if (current > sampleCount - 1) {
-      const next = sampleCount - 1;
-      hoverIndexRef.current = next;
-      setHoverIndex(next);
-    }
-  }, [sampleCount]);
-
-  // Pointer handlers are React props, so unmounting removes them without manual cleanup.
-  const updateHover = (next: number | null): void => {
-    if (hoverIndexRef.current === next) return;
-    hoverIndexRef.current = next;
-    setHoverIndex(next);
-  };
+  const hoverIndex = hoverX === null ? null : sampleIndexAtX(hoverX, geometry);
 
   const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>): void => {
     if (sampleCount === 0) return;
     const rect = (svgRef.current ?? event.currentTarget).getBoundingClientRect();
     if (rect.width <= 0) return;
     const viewX = ((event.clientX - rect.left) / rect.width) * CHART_WIDTH;
-    updateHover(sampleIndexAtX(viewX, sampleCount, CHART_WIDTH));
+    setHoverX(viewX);
   };
 
   const handlePointerLeave = (): void => {
-    updateHover(null);
+    setHoverX(null);
   };
 
-  const hoverPoint =
-    hoverIndex !== null && hoverIndex >= 0 && hoverIndex < sampleCount
-      ? geometry.points[hoverIndex]
-      : null;
+  const hoverPoint = hoverIndex === null ? null : geometry.points[hoverIndex];
   const markerPoint = hoverPoint ?? (sampleCount === 1 ? geometry.points[0] : null);
   const axisSpan =
     geometry.firstTime !== null &&

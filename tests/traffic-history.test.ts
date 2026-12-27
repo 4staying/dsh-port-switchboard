@@ -52,3 +52,25 @@ describe("TrafficHistory fixed ring buffer", () => {
     assert.deepEqual(h.snapshot(), [{ time: 3000, up: 2000, down: 0 }]);
   });
 });
+
+test("expires samples by wall time before capacity is reached", () => {
+  const history = new TrafficHistory(4, 1000);
+  history.seed(0, 0, 0);
+  history.sample(1000, 1000, 0);
+  history.sample(3000, 1010, 0);
+  history.sample(5100, 1010, 0);
+  expect(history.snapshot().map((s) => s.time)).toEqual([3000, 5100]);
+  expect(history.snapshot(7000).map((s) => s.time)).toEqual([5100]);
+});
+
+test("waking after ten minutes drops the old peak and starts a new counter baseline", () => {
+  const history = new TrafficHistory();
+  history.seed(0, 0, 0);
+  for (let i = 1; i <= 120; i++) history.sample(i * 2000, i * 100000, 0);
+  expect(history.snapshot()).toHaveLength(120);
+  expect(history.snapshot(840000)).toEqual([]);
+  history.sample(840000, 13000000, 400);
+  expect(history.snapshot()).toEqual([]);
+  history.sample(842000, 13000100, 800);
+  expect(history.snapshot()).toEqual([{ time: 842000, up: 50, down: 200 }]);
+});

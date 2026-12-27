@@ -319,27 +319,49 @@ describe("buildChartGeometry", () => {
 });
 
 describe("sampleIndexAtX", () => {
+  const chart = (count: number) =>
+    buildChartGeometry(
+      Array.from({ length: count }, (_, i) => ({ time: i * 2000, up: 0, down: 0 })),
+    );
+
   test("returns null when there is nothing to hover", () => {
-    expect(sampleIndexAtX(100, 0)).toBeNull();
-    expect(sampleIndexAtX(100, -3)).toBeNull();
-    expect(sampleIndexAtX(Number.NaN, 5)).toBeNull();
-    expect(sampleIndexAtX(100, 5, 0)).toBeNull();
+    expect(sampleIndexAtX(100, chart(0))).toBeNull();
+    expect(sampleIndexAtX(Number.NaN, chart(5))).toBeNull();
+  });
+
+  test("excludes expired peaks, leaves gaps in both paths and aligns hover to real time", () => {
+    const geometry = buildChartGeometry([
+      { time: 0, up: 999999, down: 0 },
+      { time: 180000, up: 20, down: 0 },
+      { time: 182000, up: 10, down: 0 },
+      { time: 238000, up: 0, down: 10 },
+      { time: 240000, up: 0, down: 5 },
+    ]);
+    expect(geometry.peakRate).toBe(20);
+    expect(geometry.points).toHaveLength(4);
+    expect(geometry.upPath.match(/M/g)).toHaveLength(2);
+    expect(geometry.downPath.match(/M/g)).toHaveLength(2);
+    const [a, b, c, d] = geometry.points;
+    expect(d.x - a.x).toBeCloseTo(30 * (b.x - a.x));
+    expect(sampleIndexAtX((b.x + c.x) / 2, geometry)).toBeNull();
+    expect(sampleIndexAtX(b.x, geometry)).toBe(1);
+    expect(sampleIndexAtX(c.x, geometry)).toBe(2);
   });
 
   test("maps drawn points exactly and ignores undrawn empty space on the left", () => {
     const right = CHART_WIDTH - CHART_PAD_X;
     const step = (CHART_WIDTH - 2 * CHART_PAD_X) / 119;
-    expect(sampleIndexAtX(right, 1)).toBe(0);
-    expect(sampleIndexAtX(0, 1)).toBeNull(); // empty left of the lone right-aligned dot
-    expect(sampleIndexAtX(right, 2)).toBe(1);
-    expect(sampleIndexAtX(right - step, 2)).toBe(0);
-    expect(sampleIndexAtX(right, 120)).toBe(119);
-    expect(sampleIndexAtX(CHART_PAD_X, 120)).toBe(0);
-    expect(sampleIndexAtX(-50, 120)).toBe(0); // full window clamps at left boundary
-    expect(sampleIndexAtX(5000, 10)).toBe(9);
-    expect(sampleIndexAtX(right, 3)).toBe(2);
-    expect(sampleIndexAtX(right - step, 3)).toBe(1);
-    expect(sampleIndexAtX(right - 2 * step, 3)).toBe(0);
+    expect(sampleIndexAtX(right, chart(1))).toBe(0);
+    expect(sampleIndexAtX(0, chart(1))).toBeNull(); // empty left of the lone right-aligned dot
+    expect(sampleIndexAtX(right, chart(2))).toBe(1);
+    expect(sampleIndexAtX(right - step, chart(2))).toBe(0);
+    expect(sampleIndexAtX(right, chart(120))).toBe(119);
+    expect(sampleIndexAtX(CHART_PAD_X, chart(120))).toBe(0);
+    expect(sampleIndexAtX(-50, chart(120))).toBe(0); // full window clamps at left boundary
+    expect(sampleIndexAtX(5000, chart(10))).toBe(9);
+    expect(sampleIndexAtX(right, chart(3))).toBe(2);
+    expect(sampleIndexAtX(right - step, chart(3))).toBe(1);
+    expect(sampleIndexAtX(right - 2 * step, chart(3))).toBe(0);
   });
 
   test("round-trips the fixed-step point positions for every sample count", () => {
@@ -351,18 +373,16 @@ describe("sampleIndexAtX", () => {
       }));
       const geometry = buildChartGeometry(samples);
       for (let index = 0; index < geometry.points.length; index += 1) {
-        expect(sampleIndexAtX(geometry.points[index].x, count)).toBe(index);
+        expect(sampleIndexAtX(geometry.points[index].x, geometry)).toBe(index);
       }
     }
   });
 
   test("picks the nearest point rather than a fixed bucket", () => {
     const step = (CHART_WIDTH - 2 * CHART_PAD_X) / 119;
-    const tenPoints = buildChartGeometry(
-      Array.from({ length: 10 }, (_, index) => ({ time: index * 2000, up: 0, down: 0 })),
-    ).points;
-    const middleX = tenPoints[5].x;
-    expect(sampleIndexAtX(middleX + 0.6 * step, 10)).toBe(6);
-    expect(sampleIndexAtX(middleX - 0.6 * step, 10)).toBe(4);
+    const geometry = chart(10);
+    const middleX = geometry.points[5].x;
+    expect(sampleIndexAtX(middleX + 0.6 * step, geometry)).toBe(6);
+    expect(sampleIndexAtX(middleX - 0.6 * step, geometry)).toBe(4);
   });
 });

@@ -284,6 +284,7 @@ export class SwitchboardService implements SwitchboardBackend {
     }
     if (lookupTargets.length > 0) this.clientResolver.kick(lookupTargets);
     const healthFresh = this.health.targetKey === snap.targetEndpoint;
+    const now = Date.now();
     return {
       running: snap.running,
       front: {
@@ -315,13 +316,13 @@ export class SwitchboardService implements SwitchboardBackend {
         startedAt: snap.startedAt,
       },
       sessions: snap.sessions,
-      traffic: this.trafficHistory.snapshot(),
+      traffic: this.trafficHistory.snapshot(now),
       lastError: this.lastError ? { ...this.lastError } : null,
       warning: this.storageWarning,
       warningCode: this.warningCode,
       startupRetrying: this.startupRetrying,
       logs: this.logs.slice(-60),
-      time: Date.now(),
+      time: now,
     };
   }
 

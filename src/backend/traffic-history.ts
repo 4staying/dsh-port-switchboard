@@ -43,6 +43,14 @@ export class TrafficHistory {
     this.initialized = true;
   }
 
+  private expire(now: number): void {
+    const cutoff = now - this.capacity * this.intervalMs;
+    while (this.count && this.times[this.start] <= cutoff) {
+      this.start = (this.start + 1) % this.capacity;
+      this.count--;
+    }
+  }
+
   /** Push one sample computed from actual elapsed time so timer jitter never skews B/s. */
   sample(now: number, bytesUp: number, bytesDown: number): void {
     if (!this.initialized) {
@@ -51,6 +59,14 @@ export class TrafficHistory {
     }
     const dtMs = now - this.lastTime;
     if (dtMs <= 0) return;
+
+    this.expire(now);
+    // A counter delta spanning the whole window cannot describe recent throughput.
+    if (dtMs >= this.capacity * this.intervalMs) {
+      this.initialized = false;
+      this.seed(now, bytesUp, bytesDown);
+      return;
+    }
 
     const up = Math.max(0, bytesUp);
     const down = Math.max(0, bytesDown);
@@ -74,7 +90,9 @@ export class TrafficHistory {
   }
 
   /** Oldest-to-newest snapshot of at most capacity points. */
-  snapshot(): TrafficSample[] {
+  snapshot(now = this.lastTime): TrafficSample[] {
+    // The first status poll after wake can precede the next sampling tick.
+    this.expire(now);
     const out = new Array<TrafficSample>(this.count);
     for (let i = 0; i < this.count; i++) {
       const idx = (this.start + i) % this.capacity;
