@@ -126,3 +126,29 @@ test("isLoopbackClientEndpoint recognizes loopback and IPv4-mapped forms only", 
   assert.equal(isLoopbackClientEndpoint("192.168.1.8:50001"), false);
   assert.equal(isLoopbackClientEndpoint("bad"), false);
 });
+
+test("session labels follow the pinned host even when the current target shares its port", () => {
+  const current = {
+    host: "127.0.0.1",
+    connectHost: "127.0.0.1",
+    port: 4567,
+    pid: 11,
+    process: "current",
+    hint: null,
+    isFrontDoor: false,
+    isTarget: true,
+    loopbackOnly: true,
+  };
+  const previous = {
+    ...current,
+    host: "::1",
+    connectHost: "::1",
+    process: "previous",
+    isTarget: false,
+  };
+  const listeners = [current, previous];
+  assert.equal(sessionTargetAppName("10.0.0.8", 4567, [], listeners, tEn), null);
+  assert.equal(sessionTargetAppName("::1", 4567, [], listeners, tEn), "previous");
+  assert.equal(sessionTargetAppName("127.0.0.2", 4567, [], listeners, tEn), null);
+  assert.equal(sessionTargetAppName("localhost", 4567, [], listeners, tEn), "current");
+});

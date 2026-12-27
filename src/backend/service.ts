@@ -33,6 +33,7 @@ import {
   DEFAULT_TARGET_PORT,
   assertNoSelfLoop,
   connectHost,
+  listenerRouting,
   formatEndpoint,
   frontBrowserUrl,
   isLoopbackHost,
@@ -487,25 +488,14 @@ export class SwitchboardService implements SwitchboardBackend {
       if (this.listenersCache === cache) this.listenersCache = null;
       throw err;
     }
-    const frontPort = this.proxy.boundPort ?? this.proxy.requestedPort;
     const target = { host: this.proxy.targetHost, port: this.proxy.targetPort };
-    const frontBoundHost = this.proxy.boundHost ?? this.proxy.requestedHost;
     const items: ListenerInfo[] = scan.listeners.slice(0, 300).map((l) => {
-      let isFrontDoor = false;
-      if (this.proxy.running && this.proxy.boundPort !== null && l.port === frontPort) {
-        if (l.host === "0.0.0.0" || l.host === "::" || l.host === "*") {
-          isFrontDoor = true;
-        } else {
-          try {
-            isFrontDoor = sameEndpoint(
-              { host: l.connectHost, port: l.port },
-              { host: connectHost(frontBoundHost), port: frontPort },
-            );
-          } catch {
-            isFrontDoor = false;
-          }
-        }
-      }
+      const { isFrontDoor } = listenerRouting(
+        l,
+        this.proxy.requestedPort,
+        this.proxy.running ? (this.proxy.boundPort ?? undefined) : undefined,
+        this.proxy.boundHost ?? undefined,
+      );
       return {
         host: l.host,
         connectHost: l.connectHost,

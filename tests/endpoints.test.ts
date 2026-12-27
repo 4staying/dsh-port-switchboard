@@ -7,6 +7,7 @@ import {
   formatEndpoint,
   frontBrowserUrl,
   isLoopbackHost,
+  listenerRouting,
   parseEndpoint,
   sameEndpoint,
   SwitchboardError,
@@ -100,4 +101,19 @@ test("invalid bracketed endpoints and host delimiters cannot be saved as socket 
     assert.throws(() => parseEndpoint(bad), SwitchboardError);
   }
   assert.deepEqual(parseEndpoint("[fe80::1%en0]:3000"), { host: "fe80::1%en0", port: 3000 });
+});
+
+test("distinguish active front listeners from ports blocked by the self-loop guard", () => {
+  const row = { connectHost: "127.0.0.1", port: 12480 };
+  const blocked = { isFrontDoor: false, conflicts: true };
+  assert.deepEqual(listenerRouting(row, 12480), blocked);
+  assert.deepEqual(listenerRouting(row, 12480, 12480, "::1"), blocked);
+  assert.deepEqual(listenerRouting(row, 0, 12480, "0.0.0.0"), {
+    isFrontDoor: true,
+    conflicts: true,
+  });
+  assert.deepEqual(listenerRouting(row, 23456, 23456, "127.0.0.1"), {
+    isFrontDoor: false,
+    conflicts: false,
+  });
 });

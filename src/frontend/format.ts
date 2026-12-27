@@ -90,14 +90,8 @@ export function sessionTargetAppName(
     }
   }
   const isLocalTarget = isLoopbackHost(targetHost);
-  const listener =
-    listeners.find((l) => l.port === targetPort && l.isTarget) ??
-    (isLocalTarget
-      ? (listeners.find((l) => l.port === targetPort && isLoopbackHost(l.connectHost)) ??
-        listeners.find((l) => l.port === targetPort))
-      : listeners.find(
-          (l) => l.port === targetPort && sameEndpoint({ host: l.connectHost, port: l.port }, ep),
-        ));
+  // A scan's isTarget flag describes new connections, not this session's pinned endpoint.
+  const listener = listeners.find((l) => sameEndpoint({ host: l.connectHost, port: l.port }, ep));
   if (listener) {
     const hk = hintKey(listener.hint);
     if (hk && hk !== "hintFrontend" && hk !== "hintBackend") return t(hk);

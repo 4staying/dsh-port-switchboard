@@ -1,7 +1,7 @@
 import * as React from "react";
 import { useMemo, useState } from "react";
-import { formatEndpoint, sameEndpoint } from "../protocol/endpoints.ts";
-import type { ListenerInfo, PortsResult } from "../protocol/types.ts";
+import { formatEndpoint, listenerRouting, sameEndpoint } from "../protocol/endpoints.ts";
+import type { PortsResult } from "../protocol/types.ts";
 import { formatClock, hintKey } from "./format.ts";
 import { IconRefresh, IconX } from "./icons.tsx";
 import type { Translator } from "./i18n.ts";
@@ -13,6 +13,7 @@ interface ListeningPortsProps {
   busy: boolean;
   targetHost?: string;
   targetPort?: number;
+  configuredPort?: number;
   frontPort?: number;
   frontHost?: string;
   loadPorts: (force: boolean) => Promise<void>;
@@ -21,13 +22,6 @@ interface ListeningPortsProps {
 }
 
 // Status ticks update byte counts and durations, but usually leave this list unchanged.
-function listenerMatchesFront(l: ListenerInfo, frontPort: number, frontHost?: string): boolean {
-  if (l.port !== frontPort) return false;
-  if (!frontHost) return true;
-  if (l.host === "0.0.0.0" || l.host === "::" || l.host === "*") return true;
-  return sameEndpoint({ host: l.connectHost, port: l.port }, { host: frontHost, port: l.port });
-}
-
 export const ListeningPorts = React.memo(function ListeningPorts({
   ports,
   portsError,
@@ -35,6 +29,7 @@ export const ListeningPorts = React.memo(function ListeningPorts({
   busy,
   targetHost,
   targetPort,
+  configuredPort,
   frontPort,
   frontHost,
   loadPorts,
@@ -140,10 +135,12 @@ export const ListeningPorts = React.memo(function ListeningPorts({
                     { host: targetHost, port: targetPort },
                   )
                 : l.isTarget;
-            const isFrontDoor =
-              frontPort !== undefined
-                ? listenerMatchesFront(l, frontPort, frontHost)
-                : l.isFrontDoor;
+            const { isFrontDoor, conflicts } = listenerRouting(
+              l,
+              configuredPort,
+              frontPort,
+              frontHost,
+            );
             return (
               <div
                 key={`${l.port}-${l.connectHost}-${l.pid ?? l.process}`}
@@ -178,7 +175,9 @@ export const ListeningPorts = React.memo(function ListeningPorts({
                   <button
                     type="button"
                     className={`psb-btn psb-btn-sm ${isTarget ? "psb-btn-ghost" : "psb-btn-outline"}`}
-                    disabled={busy || isTarget}
+                    disabled={busy || isTarget || conflicts}
+                    title={conflicts ? t("frontPortConflict") : undefined}
+                    aria-label={conflicts ? t("frontPortConflict") : undefined}
                     onClick={() => void doSwitch(targetEp)}
                   >
                     {isTarget ? t("currentTarget") : t("usePort")}

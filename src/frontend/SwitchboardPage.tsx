@@ -1,5 +1,5 @@
 import * as React from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DEFAULT_FRONT_HOST,
   DEFAULT_FRONT_PORT,
@@ -13,6 +13,7 @@ import type {
   StatusSnapshot,
   SwitchboardClientApi,
 } from "../protocol/types.ts";
+import { createPortScanner } from "./port-scan.ts";
 import { ListeningPorts } from "./ListeningPorts.tsx";
 import { writeClipboard } from "./clipboard.ts";
 import {
@@ -130,7 +131,6 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const statusRef = useRef<StatusSnapshot | null>(null);
   const statusRequest = useRef<AbortController | null>(null);
-  const portsRequest = useRef<AbortController | null>(null);
   const mutationRequest = useRef<AbortController | null>(null);
   const translator = useRef(t);
   translator.current = t;
@@ -150,10 +150,8 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
       mountedRef.current = false;
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       statusRequest.current?.abort();
-      portsRequest.current?.abort();
       mutationRequest.current?.abort();
       statusRequest.current = null;
-      portsRequest.current = null;
     };
   }, []);
 
@@ -166,32 +164,14 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
     return () => clearTimeout(timer);
   }, [frontEditorOpen]);
 
-  const loadPorts = useCallback(
-    async (force = false, silent = false): Promise<void> => {
-      if (portsRequest.current && !force) return;
-      portsRequest.current?.abort();
-      const request = new AbortController();
-      portsRequest.current = request;
-      if (!silent) setPortsLoading(true);
-      try {
-        const result = await client.ports(
-          force,
-          AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]),
-        );
-        if (request.signal.aborted) return;
-        setPorts(result);
-        setPortsError(result.error);
-      } catch (err) {
-        if (!request.signal.aborted) setPortsError(describeError(err, translator.current));
-      } finally {
-        if (portsRequest.current === request) {
-          portsRequest.current = null;
-          if (!silent) setPortsLoading(false);
-        }
-      }
-    },
+  const { loadPorts, cancel } = useMemo(
+    () =>
+      createPortScanner(client, setPorts, setPortsError, setPortsLoading, (key, params) =>
+        translator.current(key, params),
+      ),
     [client],
   );
+  useEffect(() => cancel, [cancel]);
 
   const applyStatus = useCallback(
     (next: StatusSnapshot): void => {
@@ -1030,6 +1010,7 @@ export function SwitchboardPage({ client, t, isActive, subscribeActive }: Switch
             busy={busy}
             targetHost={status?.target.host}
             targetPort={status?.target.port}
+            configuredPort={status?.front.configuredPort}
             frontPort={status?.running ? status.front.port : undefined}
             frontHost={status?.running ? (status.front.boundHost ?? status.front.host) : undefined}
             loadPorts={loadPorts}
